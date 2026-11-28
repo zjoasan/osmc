@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<addon id="service.osmc.addonctl" name="OSMC Add-on Control" version="1.1.0" provider-name="OSMC">
+  <requires>
+    <import addon="xbmc.python" version="3.0.0"/>
+  </requires>
+  <extension point="xbmc.service" library="service.py" start="startup"/>
+  <extension point="xbmc.addon.metadata">
+    <summary lang="en_GB">Lets osmc-addon-ctl manage add-ons in the running Kodi</summary>
+    <description lang="en_GB">Background service used by the osmc-addon-ctl command and by OSMC packages to register, enable, disable, update and remove add-ons without JSON-RPC over the network.</description>
+    <platform>all</platform>
+    <license>GPL-2.0-or-later</license>
+  </extension>
+</addon>

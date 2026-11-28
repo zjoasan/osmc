@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+"""Install, register, enable, disable, update and remove Kodi add-ons from the command line.
+
+How a change reaches Kodi:
+  Kodi running  -> sent over a Unix socket (no TCP port) to the service add-on
+                   service.osmc.addonctl, which makes the change inside Kodi with Kodi's
+                   internal JSON-RPC and builtins. Kodi's add-on cache stays consistent.
+  Kodi stopped  -> Kodi's add-on database (Addons<N>.db, highest <N> wins) is edited
+                   directly, under the same lock mediacenter's ExecStartPre takes.
+  Neither       -> (Kodi up but the service not listening yet, or no database yet on a
+                   fresh install) the request is queued in /var/lib/osmc-addon-ctl/queue and
+                   applied by the service when it starts, or by ExecStartPre on the next
+                   mediacenter start, whichever comes first.
+
+Where add-ons live:
+  user    ~osmc/.kodi/addons/<id>       default for 'install'; owned by osmc
+  system  /usr/share/kodi/addons/<id>   'install --system' (root); for maintenance add-ons the
+                                        user should not uninstall from Kodi's GUI
+Files a .deb put there belong to dpkg and are never deleted by this tool; add-ons it
+installed from a zip are recorded in /var/lib/osmc-addon-ctl/installed and can be removed.
+
+Run as root (e.g. from a postinst) only the file work under /usr/share/kodi stays root;
+everything touching ~osmc/.kodi runs as the Kodi user (--user, default osmc).
+
+Exit codes: 0 ok / enabled, 1 not enabled or not registered, 2 no database,
+            3 error, 4 queued (will be applied later)
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import pwd
+import re
+import shutil
+import socket
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+
+SELF_ID = "service.osmc.addonctl"
+ORIGIN_SYSTEM = "b6a50484-93a0-4afb-a01c-8d17e059feda"   # Kodi's origin id for locally installed add-ons
+DB_PATTERN = re.compile(r"^Addons(\d+)\.db$")
+ADDON_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+KODI_PROCESSES = {"kodi.bin", "kodi", "kodi-gbm", "kodi-x11", "kodi-wayland"}
+SYSTEM_ADDON_DIRS = ["/usr/share/kodi/addons", "/usr/lib/kodi/addons"]
+STATE_DIR = "/var/lib/osmc-addon-ctl"
+QUEUE_DIR = os.path.join(STATE_DIR, "queue")
+LOCK_FILE = os.path.join(STATE_DIR, "lock")
+INSTALLED_DIR = os.path.join(STATE_DIR, "installed")   # records of zip installs
+RUN_SOCKET = "/run/osmc-addon-ctl/ctl.sock"
+
+EXIT_OK, EXIT_NO, EXIT_NODB, EXIT_ERR, EXIT_QUEUED = 0, 1, 2, 3, 4
+
+COMMANDS = ["install", "status", "list", "register", "enable", "disable", "update", "remove",
+            "rescan", "ping", "find-db", "apply-queue"]
+MAX_UNPACKED = 1 << 30          # refuse zips that unpack to more than 1 GiB
+NEEDS_ID = {"status", "register", "enable", "disable", "update", "remove"}
+READ_ONLY = {"status", "list", "ping", "find-db"}
+ONLINE_ONLY = {"ping"}
+
+QUIET = False
+
+
+class ServiceUnavailable(Exception):
+    pass
+
+
+def info(msg):
+    if not QUIET:
+        print(msg, file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- environment
+
+def drop_privileges(user):
+    if os.geteuid() != 0:
+        return
+    try:
+        pw = pwd.getpwnam(user)
+    except KeyError:
+        return                                   # not on OSMC (no such user): stay root
+    os.setgroups(os.getgrouplist(pw.pw_name, pw.pw_gid))
+    os.setgid(pw.pw_gid)
+    os.setuid(pw.pw_uid)
+    os.environ["HOME"] = pw.pw_dir
+    os.umask(0o002)
+
+
+def default_kodi_home():
+    return os.path.join(pwd.getpwuid(os.geteuid()).pw_dir, ".kodi")
+
+
+def kodi_running():
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                with open("/proc/%s/comm" % pid) as fh:
+                    if fh.read().strip() in KODI_PROCESSES:
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+@contextlib.contextmanager
+def state_lock():
+    fd = None
+    for flags in (os.O_RDWR | os.O_CREAT, os.O_RDONLY):
+        try:
+            fd = os.open(LOCK_FILE, flags, 0o664)
+            break
+        except OSError:
+            continue
+    try:
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def addon_on_disk(kodi_home, addon_id):
+    for d in [os.path.join(kodi_home, "addons")] + SYSTEM_ADDON_DIRS:
+        if os.path.isfile(os.path.join(d, addon_id, "addon.xml")):
+            return os.path.join(d, addon_id)
+    return None
+
+
+# --------------------------------------------------------------------------- queue
+
+def enqueue(req):
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    name = "%020d-%d.json" % (time.time_ns(), os.getpid())
+    tmp = os.path.join(QUEUE_DIR, "." + name + ".tmp")
+    with open(tmp, "w") as fh:
+        json.dump(req, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.rename(tmp, os.path.join(QUEUE_DIR, name))
+
+
+def queued_entries():
+    try:
+        names = sorted(n for n in os.listdir(QUEUE_DIR) if n.endswith(".json") and not n.startswith("."))
+    except OSError:
+        return []
+    return [os.path.join(QUEUE_DIR, n) for n in names]
+
+
+# --------------------------------------------------------------------------- offline (database)
+
+def db_dirs(kodi_home):
+    return [os.path.join(kodi_home, "userdata", "Database"), os.path.join(kodi_home, "Database")]
+
+
+def find_db(kodi_home):
+    best = None
+    for d in db_dirs(kodi_home):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            m = DB_PATTERN.match(name)
+            if m and (best is None or int(m.group(1)) > best[0]):
+                best = (int(m.group(1)), os.path.join(d, name))
+    return best[1] if best else None
+
+
+def open_db(path):
+    con = sqlite3.connect(path, timeout=15)
+    ok = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='installed'").fetchone()
+    if not ok:
+        con.close()
+        return None
+    return con
+
+
+def columns(con):
+    return {r[1] for r in con.execute("PRAGMA table_info(installed)")}
+
+
+def now():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def set_enabled(con, addon_id, enabled, reason=None):
+    """reason = Kodi's AddonDisabledReason: 0 none (also: newly found), 1 disabled by user."""
+    if reason is None:
+        reason = 0 if enabled else 1
+    cols = columns(con)
+    with con:
+        row = con.execute("SELECT id FROM installed WHERE addonID=?", (addon_id,)).fetchone()
+        if row:
+            sets, vals = ["enabled=?"], [1 if enabled else 0]
+            if "disabledReason" in cols:
+                sets.append("disabledReason=?")
+                vals.append(reason)
+            con.execute("UPDATE installed SET %s WHERE addonID=?" % ", ".join(sets), vals + [addon_id])
+        else:
+            data = {"addonID": addon_id, "enabled": 1 if enabled else 0}
+            for col, val in (("installDate", now()), ("lastUpdated", now()), ("origin", ORIGIN_SYSTEM),
+                             ("disabledReason", reason)):
+                if col in cols:
+                    data[col] = val
+            con.execute("INSERT INTO installed (%s) VALUES (%s)" % (", ".join(data), ", ".join("?" * len(data))),
+                        list(data.values()))
+
+
+def get_row(con, addon_id):
+    """(enabled, disabledReason) or None."""
+    reason = "disabledReason" if "disabledReason" in columns(con) else "0"
+    row = con.execute("SELECT enabled, %s FROM installed WHERE addonID=?" % reason, (addon_id,)).fetchone()
+    return (bool(int(row[0])), int(row[1] or 0)) if row else None
+
+
+def ensure_self_enabled(con, kodi_home):
+    """Enable our own service unless the user disabled it on purpose (reason 1)."""
+    if not addon_on_disk(kodi_home, SELF_ID):
+        return
+    row = get_row(con, SELF_ID)
+    if row is None or (not row[0] and row[1] != 1):
+        set_enabled(con, SELF_ID, True)
+        info("%s: enabled" % SELF_ID)
+
+
+def apply_offline(con, req, kodi_home):
+    cmd, aid = req["cmd"], req.get("addon")
+    row = get_row(con, aid) if aid else None
+
+    if cmd == "status":
+        state = "not registered" if row is None else ("enabled" if row[0] else "disabled")
+        return (EXIT_OK if row and row[0] else EXIT_NO), "%s: %s" % (aid, state)
+
+    if cmd == "list":
+        want = req.get("enabled")
+        rows = con.execute("SELECT addonID, enabled FROM installed ORDER BY addonID").fetchall()
+        return EXIT_OK, "\n".join("%s\t%s" % (r[0], "enabled" if int(r[1]) else "disabled")
+                                  for r in rows if want is None or bool(int(r[1])) == want)
+
+    if cmd == "rescan":
+        return EXIT_OK, "Kodi rescans its add-on directories when it starts"
+
+    if cmd == "register":
+        if not addon_on_disk(kodi_home, aid):
+            return EXIT_ERR, "%s: no addon.xml found in %s" % (
+                aid, ", ".join([os.path.join(kodi_home, "addons")] + SYSTEM_ADDON_DIRS))
+        if row is None:
+            set_enabled(con, aid, bool(req.get("enable")), reason=0)
+        elif req.get("enable") and not row[0]:
+            set_enabled(con, aid, True)
+        state = "enabled" if get_row(con, aid)[0] else "disabled"
+        return EXIT_OK, "%s: registered (%s)" % (aid, state)
+
+    if cmd in ("enable", "disable"):
+        set_enabled(con, aid, cmd == "enable")
+        return EXIT_OK, "%s: %sd" % (aid, cmd)
+
+    if cmd == "update":
+        if row is None:
+            return EXIT_NO, "%s: not registered" % aid
+        if "lastUpdated" in columns(con):
+            with con:
+                con.execute("UPDATE installed SET lastUpdated=? WHERE addonID=?", (now(), aid))
+        return EXIT_OK, "%s: Kodi reads the new version when it starts" % aid
+
+    if cmd == "remove":
+        with con:
+            con.execute("DELETE FROM installed WHERE addonID=?", (aid,))
+        msg = "%s: removed from database" % aid
+        if addon_on_disk(kodi_home, aid):
+            msg += " (files still present; Kodi will list it again, disabled, at next start)"
+        return EXIT_OK, msg
+
+    return EXIT_ERR, "%s: not possible while Kodi is stopped" % cmd
+
+
+def run_offline(req, kodi_home, readonly, allow_queue, force):
+    with state_lock():
+        if kodi_running() and not force and not readonly:
+            return EXIT_ERR, "Kodi started meanwhile; try again (or use --force)"
+        db = find_db(kodi_home)
+        con = open_db(db) if db else None
+        if con is None:
+            if readonly or not allow_queue:
+                return EXIT_NODB, "no Kodi add-on database under %s" % kodi_home
+            enqueue(req)
+            return EXIT_QUEUED, "%s %s: no database yet, queued until Kodi has started once" % (
+                req["cmd"], req.get("addon") or "")
+        try:
+            return apply_offline(con, req, kodi_home)
+        finally:
+            con.close()
+
+
+def apply_queue(kodi_home, force):
+    """Called from mediacenter's ExecStartPre, before Kodi starts."""
+    with state_lock():
+        if kodi_running() and not force:
+            info("Kodi is running; its service add-on applies the queue")
+            return EXIT_OK
+        db = find_db(kodi_home)
+        con = open_db(db) if db else None
+        if con is None:
+            info("no Kodi add-on database yet; queue kept")
+            return EXIT_NODB
+        try:
+            ensure_self_enabled(con, kodi_home)
+            for path in queued_entries():
+                try:
+                    with open(path) as fh:
+                        req = json.load(fh)
+                    code, msg = apply_offline(con, req, kodi_home)
+                    info("queued %s: %s" % (req.get("cmd"), msg))
+                except Exception as exc:     # one bad entry must not block the rest
+                    info("queued %s: failed: %s" % (os.path.basename(path), exc))
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+        finally:
+            con.close()
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- online (service add-on)
+
+def socket_paths(kodi_home):
+    return [RUN_SOCKET, os.path.join(kodi_home, "temp", "osmc-addon-ctl.sock")]
+
+
+def call_service_once(req, kodi_home, reply_timeout):
+    last = None
+    for path in socket_paths(kodi_home):
+        if not os.path.exists(path):
+            continue
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(3)
+            try:
+                s.connect(path)
+            except OSError as exc:            # nothing listening (yet): safe to retry or queue
+                last = exc
+                continue
+            # From here on the service may already be acting: never retry or queue.
+            s.settimeout(reply_timeout)
+            s.sendall((json.dumps(req) + "\n").encode())
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            if not buf:
+                raise RuntimeError("service closed the connection without replying")
+            return json.loads(buf.decode())
+        finally:
+            s.close()
+    raise ServiceUnavailable(last or "socket not found")
+
+
+def call_service(req, kodi_home, wait, reply_timeout=90):
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return call_service_once(req, kodi_home, reply_timeout)
+        except ServiceUnavailable:
+            if time.monotonic() >= deadline or not kodi_running():
+                raise
+            time.sleep(1)
+
+
+def report_online(cmd, resp):
+    if not resp.get("ok"):
+        return resp.get("code", EXIT_ERR), "error: %s" % resp.get("error")
+    res = resp.get("result") or {}
+    if cmd == "status":
+        if not res.get("registered"):
+            return EXIT_NO, "%s: not registered" % res.get("addonid")
+        return (EXIT_OK if res.get("enabled") else EXIT_NO), "%s: %s (version %s, %s)" % (
+            res.get("addonid"), "enabled" if res.get("enabled") else "disabled",
+            res.get("version"), res.get("path"))
+    if cmd == "list":
+        return EXIT_OK, "\n".join("%s\t%s\t%s" % (a.get("addonid"), "enabled" if a.get("enabled") else "disabled",
+                                                   a.get("version")) for a in res.get("addons", []))
+    if cmd == "ping":
+        return EXIT_OK, "service %s running in Kodi %s" % (res.get("service"), res.get("kodi"))
+    return EXIT_OK, res.get("message", "ok")
+
+
+# --------------------------------------------------------------------------- running Kodi-side steps
+
+def emit(code, msg, readonly):
+    if msg:
+        if readonly and code in (EXIT_OK, EXIT_NO):
+            print(msg)
+        else:
+            info(msg)
+
+
+def as_kodi_user(user, fn):
+    """Run fn() as the Kodi user. As root this forks, so the parent keeps root for file work."""
+    if os.geteuid() != 0:
+        return fn()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        code = EXIT_ERR
+        try:
+            drop_privileges(user)
+            code = fn()
+        except BaseException as exc:      # never let the child fall back into the parent's code
+            info("error: %s" % exc)
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def perform(a, req, kodi_home):
+    """Online via the service, offline via the database, or queued. Returns (code, message)."""
+    readonly = req["cmd"] in READ_ONLY
+    allow_queue = not a.no_queue and not readonly
+    online = a.online or req["cmd"] in ONLINE_ONLY or (not a.offline and kodi_running())
+    if online and not (a.offline or a.force):
+        try:
+            return report_online(req["cmd"], call_service(req, kodi_home, a.wait))
+        except ServiceUnavailable:
+            if not allow_queue or a.online:
+                return EXIT_ERR, "Kodi's %s service is not reachable" % SELF_ID
+            enqueue(req)
+            return EXIT_QUEUED, ("%s %s: Kodi is running but %s is not reachable yet; queued (applied when "
+                                 "it comes up, or at the next mediacenter start)"
+                                 % (req["cmd"], req.get("addon") or "", SELF_ID))
+    return run_offline(req, kodi_home, readonly, allow_queue, a.force)
+
+
+def make_req(a, cmd, addon=None, **extra):
+    req = {"cmd": cmd, "addon": addon, "enable": a.enable, "restart": not a.no_restart, "enabled": a.only}
+    req.update(extra)
+    return req
+
+
+def kodi_step(a, req, quiet=False):
+    def work():
+        global QUIET
+        QUIET = QUIET or quiet
+        code, msg = perform(a, req, a.kodi_home or default_kodi_home())
+        emit(code, msg, req["cmd"] in READ_ONLY)
+        return code
+    return as_kodi_user(a.user, work)
+
+
+def kodi_home_of(a):
+    if a.kodi_home:
+        return a.kodi_home
+    if os.geteuid() == 0:
+        with contextlib.suppress(KeyError):
+            return os.path.join(pwd.getpwnam(a.user).pw_dir, ".kodi")
+    return default_kodi_home()
+
+
+def system_addon_dir():
+    for d in SYSTEM_ADDON_DIRS:
+        if os.path.isdir(d):
+            return d
+    return SYSTEM_ADDON_DIRS[0]
+
+
+def dpkg_owner(path):
+    try:
+        out = subprocess.run(["dpkg-query", "-S", path], capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    return out.stdout.split(":", 1)[0].strip() if out.returncode == 0 else None
+
+
+def installed_record(aid):
+    return os.path.join(INSTALLED_DIR, aid + ".json")
+
+
+def chown_to(path, user):
+    if os.geteuid() == 0:
+        with contextlib.suppress(KeyError, OSError):
+            pw = pwd.getpwnam(user)
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+
+
+# --------------------------------------------------------------------------- install from zip
+
+def version_key(v):
+    return [int(x) for x in re.findall(r"\d+", re.split(r"[~+]", v or "0")[0])]
+
+
+def read_version(addon_dir):
+    with contextlib.suppress(OSError, ET.ParseError):
+        return ET.parse(os.path.join(addon_dir, "addon.xml")).getroot().get("version")
+    return None
+
+
+def inspect_zip(path):
+    """Validate a Kodi add-on zip: one top folder named like the add-on id, with addon.xml."""
+    try:
+        zf = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ValueError("%s: not a readable zip (%s)" % (path, exc))
+    members, tops, total = [], set(), 0
+    for zi in zf.infolist():
+        name = zi.filename
+        if name.startswith("__MACOSX/") or name.rstrip("/").split("/")[-1] in (".DS_Store",):
+            continue
+        parts = name.rstrip("/").split("/")
+        if name.startswith("/") or "\\" in name or ".." in parts or ":" in parts[0]:
+            raise ValueError("%s: unsafe path in zip: %r" % (path, name))
+        if stat.S_ISLNK(zi.external_attr >> 16):
+            raise ValueError("%s: symlinks are not allowed (%r)" % (path, name))
+        tops.add(parts[0])
+        total += zi.file_size
+        members.append(zi)
+    if len(tops) != 1:
+        raise ValueError("%s: an add-on zip must contain exactly one top folder, found %s"
+                         % (path, ", ".join(sorted(tops)) or "nothing"))
+    top = tops.pop()
+    if total > MAX_UNPACKED:
+        raise ValueError("%s: unpacks to %d MiB, refusing" % (path, total >> 20))
+    try:
+        root = ET.fromstring(zf.read(top + "/addon.xml"))
+    except KeyError:
+        raise ValueError("%s: no %s/addon.xml" % (path, top))
+    except ET.ParseError as exc:
+        raise ValueError("%s: addon.xml is not valid XML (%s)" % (path, exc))
+    aid = root.get("id")
+    if root.tag != "addon" or not aid or not ADDON_ID.match(aid):
+        raise ValueError("%s: addon.xml has no valid <addon id=...>" % path)
+    if aid != top:
+        raise ValueError("%s: top folder %r must be named like the add-on id %r (repack it; GitHub "
+                         "'Download ZIP' archives are named <repo>-<branch>)" % (path, top, aid))
+    deps = [(i.get("addon"), i.get("version"), i.get("optional") in ("true", "1"))
+            for i in root.findall("./requires/import") if i.get("addon")]
+    return {"zip": zf, "path": os.path.abspath(path), "id": aid, "version": root.get("version"),
+            "top": top, "members": members, "deps": deps}
+
+
+def check_deps(kodi_home, pkgs):
+    """Missing / too old hard dependencies, counting add-ons from the same install call."""
+    batch = {p["id"]: p["version"] for p in pkgs}
+    problems = []
+    for p in pkgs:
+        for dep, want, optional in p["deps"]:
+            if optional:
+                continue
+            have = batch.get(dep)
+            if have is None:
+                where = addon_on_disk(kodi_home, dep)
+                if where is None:
+                    problems.append("%s needs %s %s (not installed)" % (p["id"], dep, want or ""))
+                    continue
+                have = read_version(where)
+            if want and have and version_key(have) < version_key(want):
+                problems.append("%s needs %s >= %s (have %s)" % (p["id"], dep, want, have))
+    return problems
+
+
+def extract(pkg, parent):
+    """Unpack next to the final place, then swap it in, so Kodi never sees a half-written add-on."""
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".osmc-addon-ctl-", dir=parent)
+    try:
+        os.chmod(staging, 0o755)
+        root = os.path.join(staging, pkg["id"])     # Kodi ignores staging/: no addon.xml directly in it
+        os.mkdir(root)
+        cut = len(pkg["top"]) + 1
+        for zi in pkg["members"]:
+            rel = zi.filename[cut:]
+            if not rel:
+                continue
+            dest = os.path.join(root, rel)
+            if not os.path.realpath(dest).startswith(os.path.realpath(root) + os.sep):
+                raise ValueError("unsafe path %r" % zi.filename)
+            if zi.is_dir():
+                os.makedirs(dest, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with pkg["zip"].open(zi) as src, open(dest, "wb") as out:
+                shutil.copyfileobj(src, out)
+            os.chmod(dest, 0o755 if (zi.external_attr >> 16) & 0o111 else 0o644)
+        final = os.path.join(parent, pkg["id"])
+        old = None
+        if os.path.lexists(final):
+            old = os.path.join(staging, "previous")
+            os.rename(final, old)
+        os.rename(root, final)
+        return EXIT_OK
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def cmd_install(a):
+    if not a.targets:
+        info("install needs one or more add-on zip files")
+        return EXIT_ERR
+    kodi_home = kodi_home_of(a)
+    user_dir = os.path.join(kodi_home, "addons")
+    sys_dir = system_addon_dir()
+    target = sys_dir if a.system else user_dir
+    if a.system and os.geteuid() != 0:
+        info("install --system writes to %s and needs root (sudo)" % sys_dir)
+        return EXIT_ERR
+
+    try:
+        pkgs = [inspect_zip(z) for z in a.targets]
+    except ValueError as exc:
+        info("error: %s" % exc)
+        return EXIT_ERR
+    if len({p["id"] for p in pkgs}) != len(pkgs):
+        info("error: the same add-on id appears twice")
+        return EXIT_ERR
+
+    errors = []
+    for p in pkgs:
+        here, other = os.path.join(target, p["id"]), os.path.join(user_dir if a.system else sys_dir, p["id"])
+        if p["id"] == SELF_ID:
+            errors.append("%s is shipped by the osmc-addon-ctl package" % SELF_ID)
+        if os.path.exists(here) and a.system:
+            owner = dpkg_owner(os.path.join(here, "addon.xml"))
+            if owner:
+                errors.append("%s belongs to package %s; upgrade that package instead" % (here, owner))
+        if os.path.exists(other) and not a.force:
+            errors.append("%s is also installed in %s; two copies make it unclear which one Kodi loads "
+                          "(remove it first, or --force)" % (p["id"], os.path.dirname(other)))
+    dep_errors = [] if a.skip_deps else check_deps(kodi_home, pkgs)
+    if errors or dep_errors:
+        info("error: nothing installed:\n  " + "\n  ".join(errors + dep_errors) +
+             ("\n(install dependencies first or in the same call, or --skip-deps)" if dep_errors else ""))
+        return EXIT_ERR
+
+    worst = EXIT_OK
+    for p in pkgs:                                  # in the order given: put dependencies first
+        existed = os.path.exists(os.path.join(target, p["id"]))
+        if a.system:
+            extract(p, target)
+        else:
+            code = as_kodi_user(a.user, lambda p=p: extract(p, target))
+            if code != EXIT_OK:
+                info("error: unpacking %s failed" % p["path"])
+                return EXIT_ERR
+        rec = installed_record(p["id"])
+        with contextlib.suppress(OSError):
+            os.makedirs(INSTALLED_DIR, exist_ok=True)
+            with open(rec, "w") as fh:
+                json.dump({"id": p["id"], "version": p["version"], "path": os.path.join(target, p["id"]),
+                           "location": "system" if a.system else "user", "source": p["path"],
+                           "installed": now()}, fh, indent=1)
+            chown_to(rec, a.user)
+        info("%s %s: unpacked to %s" % (p["id"], p["version"], os.path.join(target, p["id"])))
+        code = kodi_step(a, make_req(a, "register", p["id"], enable=not a.no_enable))
+        if existed and code == EXIT_OK:
+            code = kodi_step(a, make_req(a, "update", p["id"]))
+        worst = max(worst, code)
+    return worst
+
+
+# --------------------------------------------------------------------------- remove with files
+
+def cmd_remove_purge(a, aid):
+    kodi_home = kodi_home_of(a)
+    paths = []
+    for d in [os.path.join(kodi_home, "addons")] + SYSTEM_ADDON_DIRS:
+        path = os.path.join(d, aid)
+        if not os.path.isdir(path) or os.path.islink(path):
+            continue
+        owner = dpkg_owner(os.path.join(path, "addon.xml"))
+        if owner:
+            info("error: %s belongs to package %s; remove that package instead (apt remove %s)"
+                 % (path, owner, owner))
+            return EXIT_ERR
+        if d != os.path.join(kodi_home, "addons") and os.geteuid() != 0:
+            info("error: deleting %s needs root (sudo)" % path)
+            return EXIT_ERR
+        paths.append(path)
+
+    code = kodi_step(a, make_req(a, "remove", aid), quiet=True)    # disable it before its files go
+    if code not in (EXIT_OK, EXIT_QUEUED):
+        return kodi_step(a, make_req(a, "remove", aid))                # repeat loudly to show why
+    for path in paths:
+        shutil.rmtree(path)
+        info("%s: deleted %s" % (aid, path))
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(installed_record(aid))
+    if code == EXIT_QUEUED:
+        info("%s: Kodi will drop it when the queued request runs" % aid)
+        return EXIT_QUEUED
+    return kodi_step(a, make_req(a, "remove", aid))                    # now unregisters for good
+
+
+# --------------------------------------------------------------------------- main
+
+def addon_id_arg(value):
+    if not ADDON_ID.match(value) or value in (".", ".."):
+        raise argparse.ArgumentTypeError("invalid add-on id: %r" % value)
+    return value
+
+
+def main():
+    global QUIET
+    p = argparse.ArgumentParser(prog="osmc-addon-ctl", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=COMMANDS)
+    p.add_argument("targets", nargs="*", metavar="ID|ZIP", help="add-on id, or zip file(s) for install")
+    p.add_argument("--enable", action="store_true", help="register: also enable the add-on")
+    p.add_argument("--system", action="store_true", help="install: into %s (root)" % SYSTEM_ADDON_DIRS[0])
+    p.add_argument("--no-enable", action="store_true", help="install: register it but leave it disabled")
+    p.add_argument("--skip-deps", action="store_true", help="install: do not check <requires>")
+    p.add_argument("--purge-files", action="store_true",
+                   help="remove: also delete its files (never files a .deb installed)")
+    p.add_argument("--no-restart", action="store_true", help="update: do not restart a running service add-on")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--enabled", dest="only", action="store_const", const=True, help="list: only enabled")
+    g.add_argument("--disabled", dest="only", action="store_const", const=False, help="list: only disabled")
+    m = p.add_mutually_exclusive_group()
+    m.add_argument("--online", action="store_true", help="only talk to the running Kodi")
+    m.add_argument("--offline", action="store_true", help="only edit the database")
+    p.add_argument("--user", default="osmc", help="Kodi user (default: osmc)")
+    p.add_argument("--kodi-home", help="default: ~<user>/.kodi")
+    p.add_argument("--wait", type=float, default=15, help="seconds to wait for the service while Kodi starts")
+    p.add_argument("--no-queue", action="store_true", help="fail instead of queueing")
+    p.add_argument("--force", action="store_true",
+                   help="edit the database while Kodi runs / install although a copy exists elsewhere")
+    p.add_argument("-q", "--quiet", action="store_true")
+    a = p.parse_intermixed_args()
+    QUIET = a.quiet
+
+    try:
+        if a.command == "install":
+            return cmd_install(a)
+
+        if len(a.targets) > 1:
+            p.error("%s takes one add-on id" % a.command)
+        aid = a.targets[0] if a.targets else None
+        if aid is not None:
+            try:
+                aid = addon_id_arg(aid)
+            except argparse.ArgumentTypeError as exc:
+                p.error(str(exc))
+        if a.command in NEEDS_ID and not aid:
+            p.error("%s needs an add-on id" % a.command)
+
+        if a.command == "remove" and a.purge_files:
+            return cmd_remove_purge(a, aid)
+        if a.command == "find-db":
+            def find():
+                db = find_db(a.kodi_home or default_kodi_home())
+                if db:
+                    print(db)
+                return EXIT_OK if db else EXIT_NODB
+            return as_kodi_user(a.user, find)
+        if a.command == "apply-queue":
+            return as_kodi_user(a.user, lambda: apply_queue(a.kodi_home or default_kodi_home(), a.force))
+        return kodi_step(a, make_req(a, a.command, aid))
+    except Exception as exc:
+        info("error: %s" % exc)
+        return EXIT_ERR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

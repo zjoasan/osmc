@@ -48,6 +48,7 @@ then
 	chmod +x /usr/bin/grab-logs
 	chmod +x /usr/bin/readgui
 	chmod +x /usr/bin/remote-cli
+	chmod +x /usr/bin/osmc-notify
 	if is_rbp && [ -n "$2" ] && dpkg --compare-versions "$2" lt "3.0.678"
 	then
 		/usr/bin/env python3 /usr/share/kodi/addons/script.module.osmcsetting.pi/resources/lib/osmcpi/osmc_reparser.py

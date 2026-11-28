@@ -1,0 +1,10 @@
+Origin: OSMC
+Package: osmc-addon-ctl
+Version: 1.1.0
+Section: utils
+Essential: No
+Priority: optional
+Architecture: all
+Depends: base-files-osmc, python3, systemd
+Maintainer: Sam G Nazarko <email@samnazarko.co.uk>
+Description: Manage Kodi add-ons from OSMC packages and the command line

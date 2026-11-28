@@ -1,0 +1,9 @@
+diff --git a/system/addon-manifest.xml b/system/addon-manifest.xml
+--- a/system/addon-manifest.xml
++++ b/system/addon-manifest.xml
+@@ -55,4 +55,5 @@
+   <addon>xbmc.webinterface</addon>
+   <addon optional="true">inputstream.adaptive</addon>
+   <addon optional="true">peripheral.joystick</addon>
++  <addon optional="true">service.osmc.addonctl</addon>
+ </addons>

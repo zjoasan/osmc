@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Queue a Kodi/OSMC notification for the MyOSMC service add-on."""
+
+import argparse
+import grp
+import json
+import os
+import pwd
+import sys
+import tempfile
+import time
+
+SPOOL_DIR = "/var/lib/osmc/notifications"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="osmc-notify",
+        description="Queue an OSMC/Kodi notification.",
+    )
+    parser.add_argument("message", help="notification text")
+    parser.add_argument("-H", "--heading", default="OSMC")
+    parser.add_argument(
+        "-i",
+        "--icon",
+        default="info",
+        help="info|warning|error, or an absolute image path",
+    )
+    parser.add_argument(
+        "-t",
+        "--time-ms",
+        type=int,
+        default=6000,
+        help="on-screen time in milliseconds (default 6000)",
+    )
+    parser.add_argument(
+        "--source",
+        default=os.path.basename(
+            os.environ.get("OSMC_NOTIFY_SOURCE", "osmc-notify")
+        ),
+        help="free-text origin tag",
+    )
+    parser.add_argument(
+        "--id",
+        default="",
+        help="stable id; shown at most once per Kodi session",
+    )
+    parser.add_argument(
+        "--ttl",
+        type=int,
+        default=0,
+        help="seconds until expiry if never shown (0 = never)",
+    )
+    args = parser.parse_args()
+
+    now = time.time()
+    payload = {
+        "heading": args.heading,
+        "message": args.message,
+        "icon": args.icon,
+        "time_ms": args.time_ms,
+        "source": args.source,
+        "created": int(now),
+    }
+    if args.id:
+        payload["id"] = args.id
+    if args.ttl > 0:
+        payload["expires"] = int(now + args.ttl)
+
+    try:
+        _ensure_spool()
+        _atomic_drop(payload, now)
+    except (OSError, KeyError, ValueError) as exc:
+        print("osmc-notify: could not queue notification: %s" % exc, file=sys.stderr)
+    return 0
+
+
+def _ensure_spool():
+    created = False
+    try:
+        os.mkdir(SPOOL_DIR, 0o2775)
+    except FileExistsError:
+        pass
+    else:
+        created = True
+
+    owner_uid = pwd.getpwnam("osmc").pw_uid
+    group_gid = grp.getgrnam("osmc").gr_gid
+    if os.geteuid() == 0:
+        os.chown(SPOOL_DIR, owner_uid, group_gid)
+    elif created:
+        os.chown(SPOOL_DIR, -1, group_gid)
+    if os.geteuid() == 0 or created:
+        os.chmod(SPOOL_DIR, 0o2775)
+
+
+def _atomic_drop(payload, now):
+    filename = "%013d-%s.json" % (int(now * 1000), os.urandom(3).hex())
+    final_path = os.path.join(SPOOL_DIR, filename)
+    fd, temp_path = tempfile.mkstemp(
+        dir=SPOOL_DIR,
+        prefix=".tmp-",
+        suffix=".json",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(payload, file)
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, final_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
