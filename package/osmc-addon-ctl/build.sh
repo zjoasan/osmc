@@ -1,7 +1,8 @@
 #!/bin/bash
-set -e
 
 . ../common.sh
+
+set -e
 
 echo "Building package osmc-addon-ctl"
 install -Dm0644 README.md files/usr/share/doc/osmc-addon-ctl/README.md
