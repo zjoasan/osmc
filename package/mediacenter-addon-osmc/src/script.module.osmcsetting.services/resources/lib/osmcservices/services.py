@@ -21,6 +21,7 @@ import xbmcgui
 from osmccommon.osmc_language import LangRetriever
 from osmccommon.osmc_logging import StandardLogger
 from osmccommon.osmc_logging import clog
+from osmccommon.osmc_units import set_unit_enabled
 
 ADDON_ID = 'script.module.osmcsetting.services'
 APPS_DIRECTORY = '/etc/osmc/apps.d'
@@ -42,7 +43,7 @@ class Service(object):
     @staticmethod
     def _systemctl(*args):
         with open(os.devnull, 'w') as devnull:
-            return subprocess.call(['sudo', SYSTEMCTL] + list(args), stdout=devnull, stderr=devnull)
+            return subprocess.call([SYSTEMCTL] + list(args), stdout=devnull, stderr=devnull)
 
     def update(self):
         self.running = all(self._systemctl('is-active', unit) == 0 for unit in self.units)
@@ -56,7 +57,7 @@ class Service(object):
     @clog(log)
     def enable(self):
         for unit in self.units:
-            self._systemctl('enable', unit)
+            set_unit_enabled(unit, True)
             self._systemctl('start', unit)
         self.update()
         return self.running
@@ -64,7 +65,7 @@ class Service(object):
     @clog(log)
     def disable(self):
         for unit in self.units:
-            self._systemctl('disable', unit)
+            set_unit_enabled(unit, False)
             self._systemctl('stop', unit)
         self.update()
         return not self.active

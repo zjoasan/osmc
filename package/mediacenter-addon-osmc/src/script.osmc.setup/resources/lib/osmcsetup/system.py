@@ -19,11 +19,12 @@ from contextlib import closing
 
 import xbmc
 from osmccommon.osmc_logging import StandardLogger
+from osmccommon.osmc_units import set_unit_enabled
 
 ADDON_ID = 'script.osmc.setup'
 
 # the first-run flag the settings service checks
-COMPLETED_FLAG = '/walkthrough_completed'
+COMPLETED_FLAG = '/home/osmc/.walkthrough_completed'
 
 # looked up once, when Timezone is first shown and the device is online
 TIMEZONE_LOOKUP_URL = 'http://ip-api.com/json/?fields=status,country,countryCode,timezone'
@@ -101,7 +102,13 @@ def set_timezone(country, timezone):
     if timezone:
         set_setting('locale.timezone', timezone)
         try:
-            xbmc.settimezone(timezone)  # OSMC's Kodi sets the system's timezone too
+            if hasattr(xbmc, 'settimezone'):
+                xbmc.settimezone(timezone)
+            else:
+                instance = subprocess.check_output(
+                    ['systemd-escape', '--', timezone], universal_newlines=True).strip()
+                subprocess.check_call(['systemctl', 'start',
+                                       'osmc-timezone@%s.service' % instance])
         except Exception:
             log(traceback.format_exc())
 
@@ -190,8 +197,10 @@ def is_ssh_enabled():
 
 def set_ssh(enabled):
     action = ['enable', 'start'] if enabled else ['disable', 'stop']
-    for verb in action:
-        subprocess.call(['sudo', 'systemctl', verb, 'ssh'])
+    if not set_unit_enabled('ssh.service', enabled):
+        log('Could not %s ssh.service' % action[0])
+    if subprocess.call(['systemctl', action[1], 'ssh']) != 0:
+        log('Could not %s ssh.service' % action[1])
 
 
 def set_password(password):
@@ -221,11 +230,16 @@ def subscribe_newsletter(email):
 def mark_done():
     """ The settings service skips setup from now on, and Kodi knows OSMC is ready """
     try:
-        with open('/tmp/walkthrough_completed', 'w+', encoding='utf-8'):
+        with open(COMPLETED_FLAG, 'w', encoding='utf-8'):
             pass
-        subprocess.call(['sudo', 'mv', '/tmp/walkthrough_completed', COMPLETED_FLAG])
-        subprocess.call(['sudo', 'rm', '-f', '/tmp/NO_UPDATE'])
     except Exception:
+        log(traceback.format_exc())
+
+    try:
+        os.remove('/tmp/NO_UPDATE')
+    except FileNotFoundError:
+        pass
+    except OSError:
         log(traceback.format_exc())
 
     try:

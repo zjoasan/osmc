@@ -667,3 +667,67 @@ msgstr ""
 msgctxt "#32198"
 msgid "Still working on another app. Try again when it has finished."
 msgstr ""
+
+msgctxt "#32210"
+msgid "These commands will be run if you agree"
+msgstr ""
+
+msgctxt "#32211"
+msgid "No description was provided for this hotfix."
+msgstr ""
+
+msgctxt "#32212"
+msgid "HotFix complete"
+msgstr ""
+
+msgctxt "#32213"
+msgid "HotFix failed"
+msgstr ""
+
+msgctxt "#32214"
+msgid "All steps completed successfully."
+msgstr ""
+
+msgctxt "#32215"
+msgid "This step did not complete:"
+msgstr ""
+
+msgctxt "#32216"
+msgid "No further steps were run."
+msgstr ""
+
+msgctxt "#32217"
+msgid "Restart required"
+msgstr ""
+
+msgctxt "#32218"
+msgid "This HotFix needs your device to restart to finish."
+msgstr ""
+
+msgctxt "#32219"
+msgid "The output is in the Kodi log. Upload it with My OSMC, Logs."
+msgstr ""
+
+msgctxt "#32220"
+msgid "Please upload your logs with My OSMC, Logs, and quote the step above."
+msgstr ""
+
+msgctxt "#32221"
+msgid "Nothing has been run yet. Press Back to close this list, then you will be asked whether to apply it."
+msgstr ""
+
+msgctxt "#32222"
+msgid "HotFix not found"
+msgstr ""
+
+msgctxt "#32223"
+msgid "No HotFix was found with that ID. Nothing has been run. Please check the ID and try again."
+msgstr ""
+
+msgctxt "#32224"
+msgid "Nothing to apply"
+msgstr ""
+
+msgctxt "#32225"
+msgid "That HotFix contains no commands to run. Nothing has been run."
+msgstr ""

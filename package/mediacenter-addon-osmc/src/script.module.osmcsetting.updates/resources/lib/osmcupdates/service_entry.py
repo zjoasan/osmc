@@ -227,8 +227,6 @@ class Main(object):
             except:
                 pass
 
-        # change this to 'apt' to give the user the option to clean the apt files
-        self.freespace_remedy = 'reboot'
         self.freespace_supressor = 172200
 
         self.keep_alive = True
@@ -289,6 +287,13 @@ class Main(object):
         self.exit_procedure()
 
     def holding_pattern_update(self):
+        # update checks may have become suppressed while this check was being
+        # held (such as the user declining to install a downloaded update),
+        # in which case the deferred check should be abandoned
+        if self.update_checks_suppressed():
+            self.function_holding_pattern = None
+            return
+
         check, _ = self.check_update_conditions()
 
         if check:
@@ -334,7 +339,7 @@ class Main(object):
                     exit_osmc_settings_addon()
                     xbmc.sleep(1000)
 
-                    subprocess.Popen(['sudo', 'systemctl', 'start', 'manual-update'])
+                    subprocess.Popen(['systemctl', 'start', 'manual-update'])
 
                     return 'Running external update proceedure'
 
@@ -359,6 +364,22 @@ class Main(object):
 
         # trigger the flag to skip update checks
         self.skip_update_check = True
+
+    def update_checks_suppressed(self):
+        """
+            Returns whether automatic update checks are currently blocked.
+
+            The block file may be created after the service has started (for
+            example, when the user declines to install updates that have already
+            been downloaded), so it is re-checked at trigger time rather than
+            relying only on the state cached when the service started.
+
+            Manual, user-initiated update checks ignore this.
+        """
+        if not self.skip_update_check and os.path.isfile(self.block_update_file):
+            self.skip_update_check = True
+
+        return self.skip_update_check
 
     def exit_procedure(self):
         # stop the listener
@@ -585,8 +606,9 @@ class Main(object):
         # kill the progress bar
         self.progress_bar(kill=True)
 
-        # specifically handle a failure to connect to the apt server
-        if 'Unable to connect to' in kwargs.get('exception', ''):
+        # specifically handle a failure to reach the apt server, while connecting to it
+        # or while downloading from it
+        if kwargs.get('unreachable') or 'Unable to connect to' in kwargs.get('exception', ''):
             _ = DIALOG.ok(self.lang(32087), '[CR]'.join([self.lang(32131), self.lang(32132)]))
 
         else:
@@ -637,8 +659,7 @@ class Main(object):
         # notify the user that the installation or uninstall of their desired apfs has
         # completed successfully prompt for immediate reboot if needed.
 
-        if any([os.path.isfile('/tmp/reboot-needed'),
-                os.path.isfile('fname/var/run/reboot-required')]):
+        if self.check_if_reboot_required():
             reboot = DIALOG.yesno(self.lang(32090),
                                   '[CR]'.join([self.lang(32091), self.lang(32133)]),
                                   yeslabel=self.lang(32081), nolabel=self.lang(32082))
@@ -738,6 +759,12 @@ class Main(object):
         if self.function_holding_pattern:
             return
 
+        # updates may have been downloaded and be awaiting install since the
+        # service started, so re-check the block file at trigger time
+        if self.update_checks_suppressed():
+            log('Scheduled update check skipped: update checks are suppressed')
+            return
+
         # check whether the install is an alpha version
         if self.check_for_unsupported_version() == 'alpha':
             return
@@ -793,8 +820,7 @@ class Main(object):
         except:
             pass
 
-        # run an apt-cache clean
-        self.clean_apt_cache()
+        # the downloaded packages were cleaned up by apt_cache_action.py, as root
 
         if self.check_if_reboot_required():
             # the files flagging that an installed package needs a reboot are present
@@ -921,7 +947,7 @@ class Main(object):
                                                       nolabel=self.lang(32101))
 
                 if user_input_restart_now:
-                    subprocess.Popen(['sudo', 'systemctl', 'restart', 'mediacenter'])
+                    subprocess.Popen(['systemctl', 'restart', 'mediacenter'])
 
         except Exception as e:
             log('Backup Error Type and Args: %s : %s \n\n %s' %
@@ -948,7 +974,7 @@ class Main(object):
             exit_osmc_settings_addon()
             xbmc.sleep(1000)
 
-            subprocess.Popen(['sudo', 'systemctl', 'start', 'manual-update'])
+            subprocess.Popen(['systemctl', 'start', 'manual-update'])
 
             return "Calling external update"
 
@@ -1204,13 +1230,6 @@ class Main(object):
         flag_files = ['/tmp/reboot-needed', '/var/run/reboot-required']
         return bool(any([os.path.isfile(x) for x in flag_files]))
 
-    @staticmethod
-    def clean_apt_cache():
-        try:
-            os.system('sudo apt-cache clean')
-        except:
-            pass
-
     def check_for_unsupported_version(self):
         """
             Checks if this version is an Alpha, prevent updates
@@ -1263,22 +1282,6 @@ class Main(object):
             freespace, value = self.check_target_location_for_size(location='/', requirement=250)
             if not freespace:
                 if 'Home.xml' in xbmc.getInfoLabel('Window.Property(xmlfile)'):
-                    if self.freespace_remedy == 'apt':
-                        # THIS SECTION IS CURRENTLY DISABLED
-                        # TO ENABLE IT CHANGE THE INIT FREESPACE_REMEDY TO 'apt'
-                        resp = DIALOG.yesno(self.lang(32136),
-                                            '[CR]'.join([self.lang(32142) % int(value),
-                                                         self.lang(32143)]))
-
-                        if resp:
-                            subprocess.Popen(['sudo', 'apt-get', 'autoremove', '&&',
-                                              'apt-get', 'clean'])
-
-                            self.freespace_remedy = 'reboot'
-                            # wait 10 minutes before next space check
-                            self.freespace_supressor = 171600
-
-                    else:
-                        _ = DIALOG.ok(self.lang(32136),
-                                      '[CR]'.join([self.lang(32142) % int(value),
-                                                   self.lang(32144)]))
+                    _ = DIALOG.ok(self.lang(32136),
+                                  '[CR]'.join([self.lang(32142) % int(value),
+                                               self.lang(32144)]))

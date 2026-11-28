@@ -38,6 +38,8 @@ PREESEED_LOCATION = '/boot/preseed.cfg'
 
 WAIT_FOR_NETWORK_SERVICE = 'connman-wait-for-network.service'
 
+CONNMAN_PREFS_FILE = '/etc/osmc/prefs.d/connman'
+
 
 def is_ethernet_enabled():
     return connman.is_technology_enabled('ethernet') or get_nfs_ip_cmdline_value() is not None
@@ -67,12 +69,16 @@ def get_ethernet_settings():
     if ip_value:
         if ip_value == 'dhcp':
             nfs_settings = get_non_connman_connection_details()
+            if not nfs_settings:
+                return None
             protocol = 'IPV4'
             if 'IPV6' in nfs_settings:
                 protocol = 'IPV6'
             nfs_settings[protocol]['Method'] = 'nfs_dhcp'
         else:
             nfs_settings = split_nfs_static_cmdline(ip_value)
+            if not nfs_settings:
+                return None
             protocol = 'IPV4'
             if 'IPV6' in nfs_settings:
                 protocol = 'IPV6'
@@ -286,9 +292,17 @@ def get_non_connman_connection_details():
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     (ifconfig_data, stderr) = proc.communicate()
     proc.wait()
-    # parse ifconfig using re
-    data = re.findall(r'^(\S+).*?inet addr:(\S+).*?Mask:(\S+)', ifconfig_data, re.S | re.M)
-    (name, address, netmask) = data[0]
+
+    if isinstance(ifconfig_data, bytes):
+        ifconfig_data = ifconfig_data.decode('utf-8', 'ignore')
+
+    # parse ifconfig using re: current net-tools prints 'inet 192.168.1.20  netmask
+    # 255.255.255.0', older versions printed 'inet addr:192.168.1.20 ... Mask:255.255.255.0'
+    data = re.findall(r'inet (?:addr:)?(\S+).*?(?:netmask |Mask:)(\S+)', ifconfig_data)
+    if not data:
+        return None
+
+    (address, netmask) = data[0]
 
     device_settings = {
         'IPV4': {
@@ -307,8 +321,9 @@ def get_non_connman_connection_details():
         if line.startswith('nameserver'):
             ip = line.replace('nameserver ', '').strip()
 
-            if is_valid_ip_address(ip):  # IPV4 address
+            if is_valid_ip_address(ip) and count <= 2:
                 device_settings['Nameservers']['DNS_' + str(count)] = str(ip)
+                count += 1
 
     for count in range(1, 3):
         if 'DNS_' + str(count) not in device_settings['Nameservers']:
@@ -324,8 +339,7 @@ def get_non_connman_connection_details():
 
     for line in route_data.split('\n'):
         if line.startswith('0.0.0.0'):  # IPv4
-            split = [value.strip() for value in line.split('    ')]
-            device_settings['IPV4']['Gateway'] = split[2]
+            device_settings['IPV4']['Gateway'] = line.split()[1]
 
     return device_settings
 
@@ -394,7 +408,8 @@ def get_wifi_networks():
             if address not in interfaces:
                 interfaces[address] = {}
 
-            interfaces[address][wifi_settings['SSID']] = wifi_settings
+            # key by service path: names are not unique
+            interfaces[address][path] = wifi_settings
 
     return interfaces
 
@@ -426,6 +441,17 @@ def wifi_services():
         })
 
     return services
+
+
+def get_wifi_network(path=None, ssid=None):
+    # find a network by service path or, when only the name is known, the first network
+    # with that name in ConnMan's order (connected first, then favourite, then strongest)
+    for wifis in get_wifi_networks().values():
+        for wifi_path, wifi in wifis.items():
+            if (path and wifi_path == path) or (not path and wifi['SSID'] == ssid):
+                return wifi
+
+    return None
 
 
 def wifi_connect(path, password=None, ssid=None, script_base_path=None):
@@ -548,10 +574,9 @@ def has_network_connection(online):
 
 def check_ms_ncsi_response():
     try:
-        response = requests.get('http://www.msftncsi.com/ncsi.txt')
-        if response.status_code == 200 and response.text == 'Microsoft NCSI':
-            return True
-    finally:
+        response = requests.get('http://www.msftncsi.com/ncsi.txt', timeout=5)
+        return response.status_code == 200 and response.text == 'Microsoft NCSI'
+    except requests.RequestException:
         return False
 
 
@@ -648,11 +673,44 @@ def tethering_disable():
         return connman.tethering_disable('ethernet')
 
 
+def get_dns_over_https():
+    return connman.get_dns_over_https()
+
+
+def set_dns_over_https_enabled(enabled):
+    # Disabled still upgrades public resolvers that support it ('auto')
+    return connman.set_dns_over_https('DNSOverHTTPS', 'on' if enabled else 'auto')
+
+
+def set_dns_over_https_servers(servers):
+    # An empty list selects the OSMC default servers
+    return connman.set_dns_over_https('DNSOverHTTPSServers',
+                                      dbus.Array(servers, signature=dbus.Signature('s')))
+
+
+def is_dns_proxy_disabled():
+    # start-network runs connmand with --nodnsproxy on NFS installs and with dnsproxy=no
+    with open(RUNNING_NETWORK_DETAILS_FILE, 'r', encoding='utf-8') as cmdline:
+        if 'nfsroot' in cmdline.read():
+            return True
+
+    try:
+        with open(CONNMAN_PREFS_FILE, 'r', encoding='utf-8') as prefs:
+            for line in prefs:
+                key, _, value = line.partition('=')
+                if key.strip() == 'dnsproxy' and value.strip().strip('\'"').lower() == 'no':
+                    return True
+    except IOError:
+        pass
+
+    return False
+
+
 def is_valid_ipv4_address(ip):
     try:
         socket.inet_aton(ip)
         return True
-    finally:
+    except (OSError, TypeError, ValueError):
         return False
 
 
@@ -660,7 +718,7 @@ def is_valid_ipv6_address(ip):
     try:
         socket.inet_pton(socket.AF_INET6, ip)
         return True
-    finally:
+    except (OSError, TypeError, ValueError):
         return False
 
 

@@ -151,7 +151,7 @@ def link_conf(conf):
 
 
 def restart_service():
-    return subprocess.Popen(['sudo', 'systemctl', 'restart', 'lircd_helper@*'])
+    return subprocess.Popen(['systemctl', 'restart', 'lircd_helper@*'])
 
 
 class Remotes(object):

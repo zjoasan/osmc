@@ -44,6 +44,16 @@ DIALOG = xbmcgui.Dialog()
 log = StandardLogger(ADDON_ID, os.path.basename(__file__)).log
 lang = LangRetriever(ADDON).lang
 
+# The walkthrough marks itself done in osmc's home, beside .factoryreset and
+# .nosshwarn, so it needs no sudo. Older versions wrote /walkthrough_completed
+# as root; that still counts. Survives a Kodi reset, which removes ~/.kodi.
+WALKTHROUGH_COMPLETED = '/home/osmc/.walkthrough_completed'
+WALKTHROUGH_COMPLETED_OLD = '/walkthrough_completed'
+
+
+def walkthrough_completed():
+    return os.path.isfile(WALKTHROUGH_COMPLETED) or os.path.isfile(WALKTHROUGH_COMPLETED_OLD)
+
 
 class Main(object):
 
@@ -74,7 +84,7 @@ class Main(object):
         # run the ubiquifonts script to import the needed fonts into the Font.xml
         _ = self.fonts.import_osmc_fonts()
 
-        if not os.path.isfile('/walkthrough_completed'):
+        if not walkthrough_completed():
             # Tell Kodi that OSMC is running the walkthrough
             try:
                 xbmc.setosmcwalkthroughstatus(1)
@@ -95,7 +105,7 @@ class Main(object):
     def _daemon(self):
         log('daemon started')
 
-        if not os.path.isfile('/walkthrough_completed'):
+        if not walkthrough_completed():
             self._walk_through()  # start walk through
 
         while not self.monitor.abortRequested():

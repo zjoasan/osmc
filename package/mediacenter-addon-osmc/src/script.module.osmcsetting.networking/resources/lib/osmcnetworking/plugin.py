@@ -22,6 +22,7 @@
 """
 
 import os
+import unicodedata
 from urllib.parse import urlencode
 
 import xbmc
@@ -46,6 +47,57 @@ ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'osmc', 'FO_Icon
 SECURITY_CHOICES = [('none', 32128), ('wep', 32129), ('psk', 32130), ('sae', 32131)]
 
 log = StandardLogger(ADDON_ID, os.path.basename(__file__)).log
+
+
+def kodi_major_version():
+    try:
+        return int(xbmc.getInfoLabel('System.BuildVersionShort').split('.')[0])
+    except ValueError:
+        return 0
+
+
+SPELL_OUT_ASTRAL_CHARACTERS = kodi_major_version() < 23
+
+
+def is_emoji_modifier(char):
+    code = ord(char)
+    return (char in '\u200d\u20e3\ufe0e\ufe0f' or 0x1F3FB <= code <= 0x1F3FF or
+            0xE0000 <= code <= 0xE0FFF)
+
+
+def is_regional_indicator(char):
+    return 0x1F1E6 <= ord(char) <= 0x1F1FF
+
+
+def display_ssid(ssid):
+    """Spell out unsupported emoji for display on Kodi versions before v23."""
+    if not SPELL_OUT_ASTRAL_CHARACTERS:
+        return ssid
+
+    shown = []
+    index = 0
+    while index < len(ssid):
+        char = ssid[index]
+        following = ssid[index + 1:index + 2]
+        index += 1
+
+        if is_regional_indicator(char) and following and is_regional_indicator(following):
+            shown.append(':flag_%s%s:' % (chr(ord(char) - 0x1F1E6 + ord('a')),
+                                          chr(ord(following) - 0x1F1E6 + ord('a'))))
+            index += 1
+        elif (ord(char) > 0xFFFF or following == '\ufe0f') and not is_emoji_modifier(char):
+            name = unicodedata.name(char, 'U+%X' % ord(char))
+            shown.append(':%s:' % name.lower().replace(' ', '_').replace('-', '_'))
+        elif ord(char) > 0xFFFF:
+            continue
+        else:
+            shown.append(char)
+            continue
+
+        while index < len(ssid) and is_emoji_modifier(ssid[index]):
+            index += 1
+
+    return ''.join(shown)
 
 
 def url(**params):
@@ -161,7 +213,7 @@ class NetworkPlugin(object):
                 status = self.lang(32135)  # Off
             else:
                 connected = next(iter(n for n in osmc_network.wifi_services() if n['connected']), None)
-                status = self.lang(32108) % connected['ssid'] if connected else self.lang(32136)
+                status = self.lang(32108) % display_ssid(connected['ssid']) if connected else self.lang(32136)
             items.append((wifi_folder_url(),
                           xbmcgui.ListItem(self.label(self.lang(32107), status), offscreen=True),
                           True))
@@ -221,7 +273,8 @@ class NetworkPlugin(object):
                 self.lang(32112) if network['security'] == 'none' else self.lang(32111),
                 self.lang(signal_level(network['strength'])),
             ]
-            list_item = xbmcgui.ListItem(self.label(network['ssid'], *details), offscreen=True)
+            list_item = xbmcgui.ListItem(self.label(display_ssid(network['ssid']), *details),
+                                          offscreen=True)
             list_item.setProperty('ssid', network['ssid'])
             if network['connected']:
                 list_item.select(True)  # skins draw it in their selected colour
@@ -285,21 +338,22 @@ class NetworkPlugin(object):
         connected = next(iter(s for s in services if s['connected']), None)
 
         if network['connected']:
-            if self.dialog.yesno(self.lang(32107), self.lang(32123) % network['ssid'],
+            if self.dialog.yesno(self.lang(32107), self.lang(32123) % display_ssid(network['ssid']),
                                  defaultbutton=xbmcgui.DLG_YESNO_NO_BTN):
                 osmc_network.wifi_disconnect(path)
                 self.refresh()
             return
 
         if connected and not self.dialog.yesno(
-                self.lang(32107), self.lang(32122) % (connected['ssid'], network['ssid']),
+                self.lang(32107), self.lang(32122) %
+                (display_ssid(connected['ssid']), display_ssid(network['ssid'])),
                 defaultbutton=xbmcgui.DLG_YESNO_NO_BTN):
             return
 
         self.connect(network['path'], network['ssid'], network['security'], network['saved'])
 
     def ask_password(self, ssid):
-        return self.dialog.input(self.lang(32124) % ssid, type=xbmcgui.INPUT_ALPHANUM,
+        return self.dialog.input(self.lang(32124) % display_ssid(ssid), type=xbmcgui.INPUT_ALPHANUM,
                                  option=xbmcgui.ALPHANUM_HIDE_INPUT)
 
     def connect(self, path, ssid, security, saved):
@@ -328,7 +382,7 @@ class NetworkPlugin(object):
                 finally:
                     self.busy(False)
 
-        self.notify((self.lang(32108) if ok else self.lang(32125)) % ssid)
+        self.notify((self.lang(32108) if ok else self.lang(32125)) % display_ssid(ssid))
         self.refresh()
 
     def other_network(self):
@@ -336,7 +390,7 @@ class NetworkPlugin(object):
         if not ssid:
             return
 
-        choice = self.dialog.select(self.lang(32127) % ssid,
+        choice = self.dialog.select(self.lang(32127) % display_ssid(ssid),
                                     [self.lang(string_id) for _, string_id in SECURITY_CHOICES])
         if choice < 0:
             return

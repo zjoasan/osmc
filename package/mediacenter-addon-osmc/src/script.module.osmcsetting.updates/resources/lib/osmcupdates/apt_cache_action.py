@@ -15,6 +15,7 @@
 import json
 import os
 import socket
+import subprocess
 import sys
 import traceback
 from contextlib import closing
@@ -58,6 +59,9 @@ class Main(object):
 
         self.error_package = ''
         self.error_message = ''
+        self.error_detail = ''
+        self.unreachable = False
+        self.partial_error = ''
         self.heading = 'Updater'
 
         self.action = action
@@ -84,15 +88,14 @@ class Main(object):
             print('%s %s exception occurred' % (datetime.now(), 'apt_cache_action.py'))
             print('%s %s exception value : %s' % (datetime.now(), 'apt_cache_action.py', e))
 
-            deets = 'Error Type and Args: %s : %s \n\n %s' % \
-                    (type(e).__name__, e.args, traceback.format_exc())
+            # leave the report to respond(). This used to send apt_error itself and leave
+            # error_message empty, so respond() also reported the action complete and the
+            # settings addon carried on as though nothing had gone wrong.
+            self.error_detail = 'Error Type and Args: %s : %s \n\n %s' % \
+                                (type(e).__name__, e.args, traceback.format_exc())
 
-            # send the error to the parent (parent will kill the progress bar)
-            call_parent('apt_error', {
-                'error': self.error_message,
-                'package': self.error_package,
-                'exception': deets
-            })
+            if not self.error_message:
+                self.error_message = str(e) or type(e).__name__
 
         self.cache = None
         self.removals_not_found = []
@@ -110,13 +113,24 @@ class Main(object):
         if self.action == 'action_list' and self.error_message != '':
             call_parent('apt_action_list_error', {
                 'error': self.error_message,
-                'package': self.error_package
+                'package': self.error_package,
+                'exception': self.error_detail or self.error_message
             })
 
         elif self.error_message == '':
             # if there was no error, then respond to say the action was complete, and the service
             # should proceed to the next step
             call_parent('apt_cache %s complete' % self.action)
+
+        else:
+            # an error on a non-action_list action used to fall through here and send
+            # nothing at all, leaving the settings addon waiting forever with no dialog
+            call_parent('apt_error', {
+                'error': self.error_message,
+                'package': self.error_package,
+                'exception': self.error_detail or self.error_message,
+                'unreachable': self.unreachable
+            })
 
     def act(self):
         action = self.action_to_method.get(self.action, False)
@@ -226,12 +240,28 @@ class Main(object):
         try:
             self.cache.update(fetch_progress=download_progress, pulse_interval=1000)
 
-        except apt.cache.FetchFailedException:
-            self.error_message = 'Connectivity issue while checking for updates...'
-            print('%s %s ERROR Connectivity issue while updating...' %
-                  (datetime.now(), 'apt_cache_action.py'))
+        except apt.cache.FetchFailedException as e:
+            # apt raises this if ANY single source failed, including one that is
+            # merely expired rather than unreachable. Debian archives its releases
+            # and lets their Release files expire, so from that day on this would
+            # abort every update forever even though everything we need is present.
+            # Only give up if we are left with no usable package lists at all.
+            self.partial_error = str(e)
 
-            return '%s %s connectivty issues' % (datetime.now(), 'apt_cache_action.py')
+            print('%s %s WARNING some sources could not be updated: %s' %
+                  (datetime.now(), 'apt_cache_action.py', self.partial_error))
+
+            if not self.usable_lists():
+                self.error_message = 'Unable to reach any update server...'
+                self.error_detail = self.partial_error
+                self.unreachable = True
+                print('%s %s ERROR no usable package lists, aborting' %
+                      (datetime.now(), 'apt_cache_action.py'))
+
+                return '%s %s connectivity issues' % (datetime.now(), 'apt_cache_action.py')
+
+            print('%s %s continuing with the sources that did update' %
+                  (datetime.now(), 'apt_cache_action.py'))
 
         finally:
             # call the parent and kill the pDialog, now handled in on exit
@@ -248,20 +278,94 @@ class Main(object):
 
         return '%s %s cache updated' % (datetime.now(), 'apt_cache_action.py')
 
+    def usable_lists(self):
+        """
+            True if we still hold trusted metadata from at least one repository,
+            so a single failed source can be reported as a warning rather than
+            treated as total loss of connectivity.
+        """
+        try:
+            self.cache.open()
+
+        except Exception as e:
+            print('%s %s could not reopen cache: %s' % (datetime.now(), 'apt_cache_action.py', e))
+            return False
+
+        for pkg in self.cache:
+            candidate = pkg.candidate
+            if candidate is None:
+                continue
+
+            for origin in candidate.origins:
+                # origin.site is empty for the local dpkg status file
+                if origin.site and origin.trusted:
+                    return True
+
+        return False
+
+    @staticmethod
+    def request_offline_update():
+        """
+            Hand the job to the offline updater, which runs on tty1 before Kodi starts
+            and whose first action is 'dpkg --configure -a' -- the repair a broken
+            package actually needs.
+
+            Two flags, because they do different jobs and neither works alone:
+              /dist_upgrade_wanted  is read by the per-device watchdog at its next
+                                    start (before Kodi launches), which is what
+                                    actually triggers the offline update;
+              /tmp/reboot-needed    is what makes the settings addon prompt the user
+                                    to reboot, which is what gets the watchdog to
+                                    restart in the first place.
+
+            This mirrors base-files-osmc's dist_upgrade_migrate(), which touches both.
+            Setting only the first arms the update but never asks for the reboot that
+            would run it, so it could sit unnoticed indefinitely.
+        """
+        for flag in ('/dist_upgrade_wanted', '/tmp/reboot-needed'):
+            try:
+                with open(flag, 'a'):
+                    pass
+
+            except Exception as e:
+                print('%s %s could not create %s: %s' %
+                      (datetime.now(), 'apt_cache_action.py', flag, e))
+
     def commit(self):
         self.cache = apt.Cache()
 
         # check whether any packages are broken, if they are then the install needs to
-        # take place outside of Kodi
+        # take place outside of Kodi.
+        #
+        # This used to 'return' a string, but act() discards return values, so the
+        # early exit was invisible: error_message stayed empty, respond() reported
+        # 'apt_cache commit complete', and the addon believed an upgrade had happened
+        # when nothing was installed. Set the error and hand off to the offline
+        # updater instead, which is what the comment always intended.
         for pkg in self.cache:
             if pkg.is_inst_broken or pkg.is_now_broken:
-                return "%s is BROKEN, cannot proceed with commit" % pkg.shortname
+                self.error_package = pkg.shortname
+                self.error_message = 'Packages are in a broken state and must be ' \
+                                     'repaired outside Kodi...'
+                self.request_offline_update()
+                return
 
         print('%s %s upgrading all packages' % (datetime.now(), 'apt_cache_action.py'))
         self.cache.upgrade(True)
 
         print('%s %s committing cache' % (datetime.now(), 'apt_cache_action.py'))
         self.commit_action()
+
+        # python-apt keeps the packages it downloaded: only apt and apt-get honour
+        # APT::Keep-Downloaded-Packages. So clean them up here, as root, as
+        # manual-update does. The settings addon used to try with 'sudo apt-cache
+        # clean', which is not a command. Only after a successful update, as before.
+        self.clean_archives()
+
+    @staticmethod
+    def clean_archives():
+        if subprocess.call(['apt-get', 'clean']) != 0:
+            print('%s %s apt-get clean failed' % (datetime.now(), 'apt_cache_action.py'))
 
     def commit_action(self):
         download_progress = DownloadProgress()
@@ -293,7 +397,26 @@ class Main(object):
 
         download_progress = DownloadProgress()
 
-        self.cache.fetch_archives(progress=download_progress)
+        try:
+            self.cache.fetch_archives(progress=download_progress)
+
+        except apt.cache.FetchFailedException as e:
+            # The connection can drop part way through, or a repository can lose the
+            # file (an EOL Debian suite's pool is reaped while its index still lists
+            # the packages). Neither is a fault in a package, so the user gets the
+            # connection dialog rather than 'Error installing', and apt's own message
+            # goes to the log. Do not pretend the download succeeded.
+            self.error_message = 'Some packages could not be downloaded...'
+            # only apt's first line: a dropout fails every remaining package, one line
+            # each, and the settings addon reads a message with a single recv(8192).
+            # The whole text is printed below.
+            self.error_detail = str(e).split('\n')[0]
+            self.unreachable = True
+
+            print('%s %s ERROR fetch failed: %s' %
+                  (datetime.now(), 'apt_cache_action.py', e))
+
+            return '%s %s fetch failed' % (datetime.now(), 'apt_cache_action.py')
 
         # call the parent and the progress bar is killed on error or once all complete
         call_parent('progress_bar', {

@@ -95,6 +95,13 @@ SETS = {
                 'actn': '/proc/cmdline',
             },
             {
+                'name': 'boot cmdline',
+                'key': 'bCmDlN05',
+                'ltyp': 'file_log',
+                'actn': '/boot/cmdline.txt',
+                'hwid': 'vero5',
+            },
+            {
                 'name': 'Debian version',
                 'key': 'm4ls932a',
                 'ltyp': 'file_log',
@@ -323,7 +330,8 @@ SETS = {
                 'name': 'System Journal',
                 'key': 'MyqVXi2x',
                 'ltyp': 'cl_log',
-                'actn': '/bin/bash -c "sudo journalctl --flush && sudo journalctl -n 30000 -o short-precise --since -24h"',
+                # No sudo: osmc is in adm, which systemd lets read the whole journal
+                'actn': 'journalctl -n 30000 -o short-precise --since -24h',
             },
         ],
     },
@@ -587,6 +595,31 @@ SETS = {
             },
         ],
     },
+
+    'ramoops': {
+        'order': 23,
+        'active': False,
+        'help': 'Ramoops (persistent storage crash logs)',
+        'dest': 'ramoops',
+        'action': 'store_true',
+        'flags': ['-R', '--ramoops'],
+        'logs': [
+            {
+                'name': 'pstore listing',
+                'key': 'pSt0rEls',
+                'ltyp': 'cl_log',
+                'actn': 'ls -la /var/lib/systemd/pstore/',
+                'hwid': 'vero5',
+            },
+            {
+                'name': 'ramoops content',
+                'key': 'rAmOoPs5',
+                'ltyp': 'cl_log',
+                'actn': 'bash -c "for f in /var/lib/systemd/pstore/*; do [ -f \\"$f\\" ] && { echo \\"--- $f ---\\"; cat \\"$f\\"; echo; }; done"',
+                'hwid': 'vero5',
+            },
+        ],
+    },
 }
 
 
@@ -619,6 +652,20 @@ class CommandLineInterface(object):
 
     def __exit__(self, *args):
         pass
+
+
+def copy_log_to_boot():
+    """ Copies TEMP_LOG_FILE to /boot/uploadlog.txt through osmc-logs-to-boot@.service,
+        which reads it as osmc and writes that file and nothing else.
+        Returns True if the copy is on disk. """
+    try:
+        instance = subprocess.check_output(['systemd-escape', '--path', os.path.abspath(TEMP_LOG_FILE)],
+                                           universal_newlines=True).strip()
+        return subprocess.call(['systemctl', 'start', 'osmc-logs-to-boot@%s.service' % instance]) == 0
+
+    except (OSError, subprocess.CalledProcessError):
+        log(traceback.format_exc())
+        return False
 
 
 def right_now(raw=False):
@@ -999,16 +1046,21 @@ class Main(object):
                 lang(32001), '' if not xbmc else lang(32009) % ('/boot/' + TEMP_LOG_FILENAME)
             )
 
-            os.popen('sudo cp -rf %s /boot/' % TEMP_LOG_FILE)
+            copied = copy_log_to_boot()
+            result = 32008 if copied else 32013  # Copy Complete / Copy Failed
 
-            self.progress_dialog.update(percent=100, message=lang(32008))
+            self.progress_dialog.update(percent=100, message=lang(result))
 
             if xbmc:
-                _ = DIALOG.ok(lang(32001), lang(32008))
+                _ = DIALOG.ok(lang(32001), lang(result))
+
+            elif copied:
+
+                log('Logs copied to /boot/%s ' % TEMP_LOG_FILENAME)
 
             else:
 
-                log('Logs copied to /boot/%s ' % TEMP_LOG_FILENAME)
+                log('Could not copy logs to /boot/%s ' % TEMP_LOG_FILENAME)
             self.progress_dialog.close()
             del self.progress_dialog
         else:
@@ -1092,8 +1144,12 @@ class Main(object):
 
                     log("Failed to upload log files, copying to /boot instead. (Unable to verify)")
 
-                if self.copy_to_boot:
-                    os.popen('sudo cp -rf %s /boot/' % TEMP_LOG_FILE)
+                if self.copy_to_boot and not copy_log_to_boot():
+                    if xbmc:
+                        _ = DIALOG.ok(lang(32001), lang(32013))
+
+                    else:
+                        log('Could not copy logs to /boot/%s ' % TEMP_LOG_FILENAME)
 
             else:
 

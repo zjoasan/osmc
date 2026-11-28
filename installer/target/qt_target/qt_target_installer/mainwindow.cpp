@@ -15,6 +15,7 @@
 #include <QWSServer>
 #endif
 #include <QFile>
+#include <QFileInfo>
 #include "targetlist.h"
 #include "target.h"
 #include <QTranslator>
@@ -311,7 +312,19 @@ void MainWindow::install()
         return;
     }
     if (useNFS)
+    {
         system("rm -rf /mnt/root/*"); /* BusyBox tar does not like overwrites. Clear nfsroot first */
+        /* If the server squashes root, tar cannot give files their owners and does not say so */
+        QFile testFile(QString(MNT_ROOT) + "/osmc-nfs-test");
+        bool rootOwned = testFile.open(QIODevice::WriteOnly) && QFileInfo(testFile).ownerId() == 0;
+        testFile.remove();
+        if (! rootOwned)
+        {
+            logger->addLine("Could not create a file owned by root on " + device->getRoot());
+            haltInstall(tr("the NFS share must be writable by root (no_root_squash)"));
+            return;
+        }
+    }
    /* Extract root filesystem */
    ui->statusLabel->setText(tr("Installing files"));
    logger->addLine("Extracting files to root filesystem");
@@ -384,11 +397,17 @@ void MainWindow::setupBootLoader()
 
 void MainWindow::haltInstall(QString errorMsg)
 {
+    /* Keep the first error on screen: the extract process can report one failure twice */
+    if (installFailed)
+        return;
+    installFailed = true;
     logger->addLine("Halting Install. Error message was: " + errorMsg);
     ui->statusProgressBar->setMaximum(100);
     ui->statusProgressBar->setValue(0);
     ui->statusLabel->setText(tr("Install failed: ") + errorMsg);
     dumpLog();
+    /* Nothing unmounts the install media after a failure: get the log on to it before the power is removed */
+    system("/bin/sync");
 }
 
 void MainWindow::dumpLog()
@@ -399,6 +418,9 @@ void MainWindow::dumpLog()
 
 void MainWindow::finished()
 {
+    /* The extract process can report an error and still exit with status 0 */
+    if (installFailed)
+        return;
     logger->addLine("Extraction of root filesystem completed");
     logger->addLine("Configuring bootloader");
     setupBootLoader();

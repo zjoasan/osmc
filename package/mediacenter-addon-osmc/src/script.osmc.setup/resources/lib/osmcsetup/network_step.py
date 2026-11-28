@@ -79,6 +79,7 @@ class NetworkStep(object):
     def status(self):
         """ (help text, Wi-Fi value, wired value, connection, online) """
         osmc_network = network()
+        from osmcnetworking.plugin import display_ssid
 
         wifi_value = self.lang(32134)  # Not in use
         ssid = None
@@ -92,7 +93,7 @@ class NetworkStep(object):
                                       if n['connected']), None)
                 if connected:
                     ssid = connected['ssid']
-                    wifi_value = ssid
+                    wifi_value = display_ssid(ssid)
                 else:
                     wifi_value = self.lang(32132)  # Not connected
         except Exception:
@@ -122,7 +123,7 @@ class NetworkStep(object):
             help_text = self.lang(32125)  # connected by cable
             connection = ('wired', None)
         elif ssid:
-            help_text = self.lang(32124) % ssid  # connected to <ssid> by Wi-Fi
+            help_text = self.lang(32124) % display_ssid(ssid)  # connected to <ssid> by Wi-Fi
             connection = ('wifi', ssid)
         else:
             help_text = self.lang(32126)  # not connected
@@ -135,7 +136,7 @@ class NetworkStep(object):
     def wifi_items(self):
         """ The Wi-Fi list in place: [(label, key), ...] """
         osmc_network = network()
-        from osmcnetworking.plugin import signal_level, visible_networks
+        from osmcnetworking.plugin import display_ssid, signal_level, visible_networks
 
         if not osmc_network.is_wifi_enabled():
             return [(self.net_lang(32116), 'wifi_on')]  # Turn on Wi-Fi
@@ -149,7 +150,7 @@ class NetworkStep(object):
                 self.net_lang(32112) if wifi['security'] == 'none' else self.net_lang(32111),
                 self.net_lang(signal_level(wifi['strength'])),
             ]
-            items.append((self.plugin.label(wifi['ssid'], *details), wifi['path']))
+            items.append((self.plugin.label(display_ssid(wifi['ssid']), *details), wifi['path']))
 
         if not networks:
             items.append((self.net_lang(32118), 'search'))  # Search again

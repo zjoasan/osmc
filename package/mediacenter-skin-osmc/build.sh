@@ -20,10 +20,10 @@ then
 fi
 }
 
-REV="a49af58f642d4008cdc987c21f7066cde8ccf3da"
-SCOPE_REV="5c4905b3080c936fcdb4454199ba9792263decb8"
-FOURTOTHREE_REV="3a4e11f9784055fa604ad37ed645b8dbd0b213e1"
-TWENTYONETONINE_REV="5622eebdcb55629533221b988ec24c9dbe5fa016"
+REV="bc57c6d051935f2fefe98867f28e9db9cbf25aa7"
+SCOPE_REV="9e420ec350b7738c82eceef7f3ce5066d5848c7b"
+FOURTOTHREE_REV="196c02de9ef09ca629f6bd7ec21faa3730b9d078"
+TWENTYONETONINE_REV="0e6f359178114d32ab4c3c57834e8c66f1e5bb10"
 echo -e "Building package mediacenter-skin-osmc"
 echo -e "Downloading skin"
 pull_source "https://github.com/osmc/skin.osmc/archive/${REV}.tar.gz" "$(pwd)/src"

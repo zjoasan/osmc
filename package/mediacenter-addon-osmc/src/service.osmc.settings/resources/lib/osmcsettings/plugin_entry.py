@@ -13,7 +13,6 @@
 
 import os
 import socket
-import subprocess
 import sys
 from io import open
 from urllib.parse import parse_qsl
@@ -29,6 +28,7 @@ ADDON_ID = 'service.osmc.settings'
 BASE_URL = 'plugin://%s/' % ADDON_ID
 SOCKET_FILE = '/var/tmp/osmc.settings.sockfile'
 END_OF_LIFE_FILE = '/end_of_life_message'
+END_OF_LIFE_SHOWN = '/home/osmc/.end_of_life_message_shown'
 
 PROPERTY_PREFIX = 'MyOSMC.Module'
 
@@ -75,22 +75,19 @@ class Plugin(object):
 
     def end_of_life_message(self):
         """ On a device OSMC no longer supports, the first opening says so, once """
-        if not os.path.isfile(END_OF_LIFE_FILE):
+        if not os.path.isfile(END_OF_LIFE_FILE) or os.path.isfile(END_OF_LIFE_SHOWN):
             return
 
         with open(END_OF_LIFE_FILE, 'r', encoding='utf-8') as file_handle:
             eol_read = file_handle.readline(1)
 
-        if eol_read == '1':
-            return
-
-        _ = xbmcgui.Dialog().ok(self.lang(32083), self.lang(32084))
-
-        with open('/tmp/end_of_life_message', 'w', encoding='utf-8') as file_handle:
-            file_handle.write('1')
-            log('/tmp/end_of_life_message written')
-
-        subprocess.call(['sudo', 'mv', '/tmp/end_of_life_message', END_OF_LIFE_FILE])
+        if eol_read != '1':
+            _ = xbmcgui.Dialog().ok(self.lang(32083), self.lang(32084))
+            try:
+                with open(END_OF_LIFE_SHOWN, 'w', encoding='utf-8') as _:
+                    log('%s written' % END_OF_LIFE_SHOWN)
+            except OSError as e:
+                log('Could not record that the end of life message was shown: %s' % e)
 
     def modules(self):
         """ The live modules, as published to the Home window by the settings service """

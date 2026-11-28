@@ -80,4 +80,18 @@
         <setting id="mysql_music_user" type="text" label="32100" default="kodi" subsetting="true" visible="eq(-4,true)"/>
         <setting id="mysql_music_pass" type="text" label="32101" default="kodi" option="hidden" subsetting="true" visible="eq(-5,true)"/>
     </category>
+
+    <!-- 32200: DNS -->
+    <category label="32200">
+        <setting id="dns_supported" type="bool" default="false" visible="false"/>
+        <setting id="dns_proxy_disabled" type="bool" default="false" visible="false"/>
+        <!-- 32201: DNS over HTTPS, 32202: Enable DNS over HTTPS -->
+        <setting id="dns_enabled" type="bool" label="32202" default="false" enable="eq(-1,false)+eq(-2,true)"/>
+        <!-- 32204: Use OSMC default server, 32205: Use custom server -->
+        <setting id="dns_server_type" type="enum" label="32201" lvalues="32204|32205" default="0" enable="eq(-1,true)+eq(-2,false)+eq(-3,true)"/>
+        <setting id="dns_custom_server" type="text" label="32206" default="" visible="eq(-1,1)" enable="eq(-2,true)+eq(-3,false)+eq(-4,true)"/>
+        <setting id="dns_status" type="text" label="32216" default="" enable="false" visible="eq(-5,true)"/>
+        <setting type="lsep" label="32203" visible="eq(-6,true)"/>
+        <setting type="lsep" label="32214" visible="eq(-7,true)"/>
+    </category>
 </settings>

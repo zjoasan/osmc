@@ -35,6 +35,7 @@ WIRELESS = -199
 BLUETOOTH = -198
 TETHERING = -197
 MYSQL = -196
+DNS = -195
 
 WINDOW_DIALOG_ADDON_SETTINGS = 10140
 NFS_REBOOT_FILE = '/tmp/.osmc_nfs_reboot_required'
@@ -51,7 +52,8 @@ IP_REQUIRED = ['address', 'netmask']
 SHOWN_KEYS = ['bt_shown', 'tethering_shown', 'mysql_shown']
 
 # shown, never edited: these only change when the dialog's Defaults button is pressed
-READ_ONLY_KEYS = ['wired_status', 'wireless_status', 'wired_present', 'wireless_present'] + SHOWN_KEYS
+READ_ONLY_KEYS = ['wired_status', 'wireless_status', 'wired_present', 'wireless_present',
+                  'dns_supported', 'dns_proxy_disabled', 'dns_status'] + SHOWN_KEYS
 
 MYSQL_KEYS = ['mysql_video', 'mysql_video_name', 'mysql_video_host', 'mysql_video_port',
               'mysql_video_user', 'mysql_video_pass', 'mysql_import_watched',
@@ -59,12 +61,14 @@ MYSQL_KEYS = ['mysql_video', 'mysql_video_name', 'mysql_video_host', 'mysql_vide
               'mysql_music_port', 'mysql_music_user', 'mysql_music_pass']
 
 TETHERING_KEYS = ['hotspot_ssid', 'hotspot_passphrase', 'tethering_share', 'tethering_enabled']
+DNS_KEYS = ['dns_enabled', 'dns_server_type', 'dns_custom_server']
 
 BOOLS = {'wired_present', 'wired_enabled', 'wait_for_network', 'wireless_present',
          'bt_enabled', 'bt_search_on_open', 'tethering_enabled', 'mysql_video',
-         'mysql_import_watched', 'mysql_import_resume', 'mysql_music',
+         'mysql_import_watched', 'mysql_import_resume', 'mysql_music', 'dns_enabled',
+         'dns_supported', 'dns_proxy_disabled',
          'bt_shown', 'tethering_shown', 'mysql_shown'}
-INTS = {'wired_method', 'wireless_method', 'tethering_share'}
+INTS = {'wired_method', 'wireless_method', 'tethering_share', 'dns_server_type'}
 
 log = StandardLogger(ADDON_ID, os.path.basename(__file__)).log
 
@@ -174,9 +178,32 @@ def live_values(lang):
     values['tethering_share'] = 1 if tethering_ethernet else 0
     values['tethering_enabled'] = bool(tethering_ethernet or osmc_network.is_tethering_wifi())
 
+    doh = osmc_network.get_dns_over_https()
+    values['dns_supported'] = doh is not None
+    values['dns_proxy_disabled'] = osmc_network.is_dns_proxy_disabled() if doh else False
+    values['dns_enabled'] = bool(doh and doh['mode'] in ('on', 'strict'))
+    values['dns_server_type'] = 1 if doh and doh['servers'] else 0
+    values['dns_custom_server'] = doh['servers'][0] if doh and doh['servers'] else ''
+    values['dns_status'] = dns_status(lang, doh, values['dns_enabled'],
+                                      values['dns_proxy_disabled'])
+
     values.update(mysql_values(advanced_settings_editor().parse_advanced_settings()))
     values.update({key: True for key in SHOWN_KEYS})
     return values
+
+
+def dns_status(lang, doh, enabled, proxy_disabled):
+    if proxy_disabled:
+        return lang(32217)
+    if doh is None:
+        return lang(32212)
+    if doh['state'] == 'active':
+        return lang(32209 if enabled else 32210)
+    if doh['state'] == 'unavailable':
+        return lang(32212 if doh['mode'] == 'strict' else 32211)
+    if doh['state'] == 'inactive':
+        return lang(32218 if enabled else 32213)
+    return lang(32215)
 
 
 # ---- MySQL ---------------------------------------------------------------------------------
@@ -315,6 +342,11 @@ class NetworkSettings(object):
         changed = {key for key in after if after[key] != before.get(key)}
         log('Network settings changed: %s' % sorted(changed))
 
+        if changed & set(DNS_KEYS):
+            reopen = self.check_dns(after)
+            if reopen is not None:
+                return reopen
+
         if changed & set(TETHERING_KEYS):
             reopen = self.check_tethering(after)
             if reopen is not None:
@@ -334,6 +366,12 @@ class NetworkSettings(object):
 
         # one setting failing does not stop the others being applied
         self.failed = False
+
+        if changed & set(DNS_KEYS):
+            error = self.apply_dns(before, after)
+            if error:
+                self.dns_error(error)
+                return DNS
 
         if 'wired_enabled' in changed:
             self.attempt(osmc_network.toggle_ethernet_state, after['wired_enabled'])
@@ -431,6 +469,8 @@ class NetworkSettings(object):
             return None
         if not values['hotspot_ssid']:
             message = self.lang(32070)  # SSID must be set to enable WiFi Tethering
+        elif len(values['hotspot_ssid'].encode('utf-8')) > 32:
+            message = self.lang(32219)
         elif len(values['hotspot_passphrase']) > 63:
             message = self.lang(32074)  # Passphrase must be 63 characters or less
         elif len(values['hotspot_passphrase']) < 8:
@@ -439,6 +479,53 @@ class NetworkSettings(object):
             return None
         _ = self.dialog.ok(self.lang(32063), message)  # Portable Hotspot
         return TETHERING
+
+    def check_dns(self, values):
+        if not values['dns_supported'] or values['dns_proxy_disabled'] or \
+                values['dns_server_type'] != 1:
+            return None
+
+        from urllib.parse import urlparse
+        server = values['dns_custom_server'].strip()
+        parsed = urlparse(server)
+        if parsed.scheme == 'https' and parsed.netloc:
+            return None
+
+        _ = self.dialog.ok(self.lang(32201), self.lang(32208))
+        return DNS
+
+    def apply_dns(self, before, after):
+        doh = osmc_network.get_dns_over_https()
+        if doh is None:
+            return None
+
+        if (after['dns_server_type'] != before['dns_server_type'] or
+                after['dns_custom_server'] != before['dns_custom_server']):
+            servers = doh['servers']
+            if after['dns_server_type'] == 0:
+                servers = []
+            else:
+                server = after['dns_custom_server'].strip()
+                servers = [server] + [item for item in servers[1:] if item != server]
+            error = osmc_network.set_dns_over_https_servers(servers)
+            if error:
+                return error
+
+        if after['dns_enabled'] != before['dns_enabled']:
+            error = osmc_network.set_dns_over_https_enabled(after['dns_enabled'])
+            if error:
+                return error
+
+        return None
+
+    def dns_error(self, error):
+        if error == 'net.connman.Error.NotSupported':
+            message = self.lang(32217)
+        elif error == 'net.connman.Error.InvalidArguments':
+            message = self.lang(32208)
+        else:
+            message = self.lang(32106)
+        _ = self.dialog.ok(self.lang(32201), message)
 
     def apply_tethering(self, before, after):
         if before['tethering_enabled']:

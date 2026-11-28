@@ -611,3 +611,83 @@ msgstr ""
 msgctxt "#32150"
 msgid "Some settings could not be applied. See the log for details."
 msgstr ""
+
+msgctxt "#32200"
+msgid "DNS"
+msgstr ""
+
+msgctxt "#32201"
+msgid "DNS over HTTPS"
+msgstr ""
+
+msgctxt "#32202"
+msgid "Enable DNS over HTTPS"
+msgstr ""
+
+msgctxt "#32203"
+msgid "Encrypts the DNS lookups this device makes, so that your internet provider or network cannot see or change them. Names on your local network are still looked up using your router."
+msgstr ""
+
+msgctxt "#32204"
+msgid "Use OSMC default server"
+msgstr ""
+
+msgctxt "#32205"
+msgid "Use custom server"
+msgstr ""
+
+msgctxt "#32206"
+msgid "Custom server"
+msgstr ""
+
+msgctxt "#32207"
+msgid "DNS over HTTPS server address, e.g. https://dns.example.com/dns-query"
+msgstr ""
+
+msgctxt "#32208"
+msgid "Invalid address. Enter the https:// address of a DNS over HTTPS server."
+msgstr ""
+
+msgctxt "#32209"
+msgid "Active"
+msgstr ""
+
+msgctxt "#32210"
+msgid "Active (using your network's DNS service)"
+msgstr ""
+
+msgctxt "#32211"
+msgid "Unavailable, using standard DNS"
+msgstr ""
+
+msgctxt "#32212"
+msgid "Unavailable"
+msgstr ""
+
+msgctxt "#32213"
+msgid "Not in use"
+msgstr ""
+
+msgctxt "#32214"
+msgid "While disabled, lookups are still encrypted automatically when your network uses a public DNS service that supports it."
+msgstr ""
+
+msgctxt "#32215"
+msgid "Off"
+msgstr ""
+
+msgctxt "#32216"
+msgid "Status"
+msgstr ""
+
+msgctxt "#32217"
+msgid "DNS over HTTPS needs the DNS proxy, which is disabled on this device."
+msgstr ""
+
+msgctxt "#32218"
+msgid "Not used yet"
+msgstr ""
+
+msgctxt "#32219"
+msgid "SSID must be 32 bytes or less (accented letters and emoji count as more than one)"
+msgstr ""
