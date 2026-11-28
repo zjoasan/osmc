@@ -73,6 +73,7 @@ def main():
         _atomic_drop(payload, now)
     except (OSError, KeyError, ValueError) as exc:
         print("osmc-notify: could not queue notification: %s" % exc, file=sys.stderr)
+        return 1
     return 0
 
 
