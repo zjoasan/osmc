@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+# Variant A needs a 4.x kernel; kernels from 5.2 on get the nftables variant.
+if [ "$1" = "install" ] || [ "$1" = "upgrade" ]; then
+    major=$(uname -r | cut -d. -f1)
+    if [ "$major" != "4" ] && [ -z "${NSVPN_SKIP_KERNEL_CHECK:-}" ]; then
+        echo "nsvpn-system-osmc is built for kernel 4.x; this device runs $(uname -r)." >&2
+        echo "Use the nftables variant of nsvpn for this kernel." >&2
+        echo "(Set NSVPN_SKIP_KERNEL_CHECK=1 to install anyway, for testing only.)" >&2
+        exit 1
+    fi
+fi
+exit 0

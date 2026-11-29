@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+ADDON_ID="service.fcast.receiver"
+CTL="/usr/bin/osmc-addon-ctl"
+KODI_USER="${FCAST_KODI_USER:-osmc}"
+KODI_SERVICE="${FCAST_KODI_SERVICE:-mediacenter}"
+
+case "$1" in
+    remove|deconfigure)
+        if getent passwd "$KODI_USER" >/dev/null; then
+            if systemctl is-active --quiet "$KODI_SERVICE" 2>/dev/null; then
+                # stop the service add-on cleanly before its files disappear
+                runuser -u "$KODI_USER" -- "$CTL" disable "$ADDON_ID" >/dev/null 2>&1 || true
+            else
+                runuser -u "$KODI_USER" -- "$CTL" remove "$ADDON_ID" >/dev/null 2>&1 || true
+            fi
+        fi
+        ;;
+esac
+exit 0

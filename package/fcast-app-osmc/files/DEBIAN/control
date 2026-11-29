@@ -1,0 +1,11 @@
+Package: fcast-app-osmc
+Version: 0.1.1
+Architecture: all
+Maintainer: fcast-app-osmc <joakims@osmc.tv>
+Depends: python3, avahi-daemon, util-linux
+Section: video
+Priority: optional
+Description: FCast receiver for Kodi on OSMC
+ Lets FCast senders such as CastLab or Grayjay cast local phone videos,
+ music and pictures to Kodi. Installs and enables the Kodi service add-on
+ service.fcast.receiver and announces the receiver via avahi (mDNS).

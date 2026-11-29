@@ -1,0 +1,25 @@
+# Kodi Media Center language file
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en_GB\n"
+
+msgctxt "#32000"
+msgid "General"
+msgstr ""
+
+msgctxt "#32001"
+msgid "Name shown to senders"
+msgstr ""
+
+msgctxt "#32002"
+msgid "Notify when a sender connects"
+msgstr ""
+
+msgctxt "#32003"
+msgid "Stop playback when the last sender disconnects"
+msgstr ""
+
+msgctxt "#32004"
+msgid "Leave empty to use the hostname. The mDNS name is always the hostname."
+msgstr ""

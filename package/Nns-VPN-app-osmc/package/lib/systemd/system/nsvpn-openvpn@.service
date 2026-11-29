@@ -1,0 +1,13 @@
+[Unit]
+Description=nsvpn OpenVPN tunnel in namespace nsvpn%i
+# started and stopped by nsvpnctl; stopping nsvpn@%i stops this too
+PartOf=nsvpn@%i.service
+ConditionPathExists=/run/netns/nsvpn%i
+ConditionPathExists=/run/nsvpn/nsvpn%i/openvpn.conf
+
+[Service]
+Type=notify
+NetworkNamespacePath=/run/netns/nsvpn%i
+ExecStart=/usr/sbin/openvpn --suppress-timestamps --config /run/nsvpn/nsvpn%i/openvpn.conf
+Restart=on-failure
+RestartSec=5

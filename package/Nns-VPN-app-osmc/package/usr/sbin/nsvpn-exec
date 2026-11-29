@@ -1,0 +1,25 @@
+#!/bin/sh
+# nsvpn-exec - run one command inside an nsvpn namespace, as the calling user.
+#   nsvpn-exec <slot or label> -- <command> [args...]
+#   example: nsvpn-exec 0 -- curl -s https://ifconfig.me
+set -eu
+if [ $# -lt 2 ]; then
+    echo "usage: nsvpn-exec <slot or label> -- <command> [args...]" >&2
+    exit 2
+fi
+target=$1; shift
+[ "$1" = "--" ] && shift
+[ $# -ge 1 ] || { echo "nsvpn-exec: no command given" >&2; exit 2; }
+case "$target" in
+    *[!0-9]*|'') slot=$(/usr/lib/nsvpn/nsvpnctl slot-of "$target") ;;
+    *) slot=$target ;;
+esac
+ns="nsvpn$slot"
+[ -e "/run/netns/$ns" ] || { echo "nsvpn-exec: namespace $ns is not up" >&2; exit 1; }
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo "$0" "$slot" -- "$@"
+fi
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    exec ip netns exec "$ns" runuser -u "$SUDO_USER" -- "$@"
+fi
+exec ip netns exec "$ns" "$@"

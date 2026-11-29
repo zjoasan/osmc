@@ -1,0 +1,3 @@
+# nsvpn-system-osmc: the My OSMC VPN module (running as osmc inside Kodi) may run its
+# root helper, and nothing else through this rule. The helper validates every request.
+osmc ALL=(root) NOPASSWD: /usr/lib/nsvpn/osmcvpn-helper

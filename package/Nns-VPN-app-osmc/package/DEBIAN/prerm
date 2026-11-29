@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "upgrade" ] || [ "$1" = "deconfigure" ]; then
+    if [ -d /run/systemd/system ]; then
+        for unit in $(systemctl list-units --plain --no-legend 'nsvpn@*' 2>/dev/null | awk '{print $1}'); do
+            systemctl stop "$unit" || true
+        done
+    fi
+    # anything still up without its unit (started by hand)
+    for path in /run/netns/nsvpn*; do
+        [ -e "$path" ] || continue
+        slot=${path##*/nsvpn}
+        /usr/lib/nsvpn/nsvpnctl down "$slot" >/dev/null 2>&1 || true
+    done
+fi
+exit 0

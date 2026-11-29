@@ -1,0 +1,14 @@
+[Unit]
+Description=nsvpn VPN namespace, slot %i
+Wants=network-online.target
+After=network-online.target connman.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/nsvpn/nsvpnctl up %i
+ExecStop=/usr/lib/nsvpn/nsvpnctl down %i
+ExecReload=/usr/lib/nsvpn/nsvpnctl routes %i
+
+[Install]
+WantedBy=multi-user.target

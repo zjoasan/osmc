@@ -1,0 +1,16 @@
+#!/bin/sh
+# openvpn-dns SLOT [args from openvpn...]
+# OpenVPN "up" script for nsvpn: writes the DNS servers the server pushed into the
+# namespace's resolv.conf, which apps inside the namespace use.
+slot="$1"
+case "$slot" in ''|*[!0-9]*) exit 0 ;; esac
+dir="/etc/netns/nsvpn$slot"
+servers=$(env | sort | sed -n 's/^foreign_option_[0-9]*=dhcp-option DNS \([0-9.]*\)$/\1/p' | head -n 3)
+[ -n "$servers" ] || exit 0
+mkdir -p "$dir"
+{
+    echo "# pushed by the OpenVPN server"
+    for server in $servers; do echo "nameserver $server"; done
+} > "$dir/resolv.conf.tmp"
+mv "$dir/resolv.conf.tmp" "$dir/resolv.conf"
+exit 0

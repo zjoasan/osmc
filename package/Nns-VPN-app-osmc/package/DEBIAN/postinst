@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    install -d -m 0755 /etc/osmc-vpn
+    # a broken sudoers file would lock out sudo entirely: check ours, remove it if bad
+    if [ -f /etc/sudoers.d/nsvpn ] && command -v visudo >/dev/null 2>&1; then
+        chmod 0440 /etc/sudoers.d/nsvpn
+        if ! visudo -cqf /etc/sudoers.d/nsvpn; then
+            echo "nsvpn: /etc/sudoers.d/nsvpn failed the sudoers check and was removed" >&2
+            rm -f /etc/sudoers.d/nsvpn
+        fi
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+exit 0

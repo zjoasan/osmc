@@ -1,0 +1,20 @@
+Package: nsvpn-system-osmc
+Version: @VERSION@
+Architecture: all
+Maintainer: @MAINTAINER@
+Installed-Size: @SIZE@
+Depends: iproute2, iptables, wireguard-tools, python3 (>= 3.9), util-linux, procps, kmod, sudo
+Recommends: openvpn
+Provides: nsvpn
+Conflicts: nsvpn
+Section: net
+Priority: optional
+Homepage: https://osmc.tv
+Description: VPN network namespaces for OSMC (kernel 4.9, legacy iptables)
+ Runs a WireGuard (later also OpenVPN) tunnel inside a network namespace and
+ steers chosen destinations, or everything except the LAN and exceptions,
+ through it with policy routing. Includes a kill switch, so traffic for the
+ VPN fails instead of leaking when the tunnel is down.
+ .
+ This is the system part. It also carries the root helper of the My OSMC VPN
+ module (script.module.osmcsetting.vpn), which is the user interface.

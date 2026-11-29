@@ -1,0 +1,923 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""
+nsvpnctl - namespace VPN control for OSMC (variant A: kernel 4.9, legacy iptables).
+
+    nsvpnctl up N        bring namespace slot N up (tunnel, kill switch, host routing)
+    nsvpnctl down N      take it down again and remove all host routing
+    nsvpnctl routes N    re-apply host routing for the active slot (e.g. after a LAN change)
+    nsvpnctl status      show what is active
+    nsvpnctl check       validate /etc/osmc-vpn/routing.json
+    nsvpnctl slot-of L   print the slot number of the namespace labelled L
+
+    --dry-run            print the commands instead of running them
+    --config PATH        use another routing.json (default /etc/osmc-vpn/routing.json)
+
+Scope: WireGuard and OpenVPN profiles, IPv4. The DNS forwarder (domain rules) and IPv6
+follow in later milestones.
+
+Python 3.9 standard library only.  SPDX-License-Identifier: GPL-2.0-or-later
+"""
+
+import glob
+import ipaddress
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+VERSION = '0.3.0'
+
+CONFIG = '/etc/osmc-vpn/routing.json'
+WG_DIR = '/etc/wireguard'
+OVPN_DIRS = ('/etc/openvpn/client', '/etc/openvpn')
+OVPN_UNIT = 'nsvpn-openvpn@%d.service'
+OVPN_DNS_SCRIPT = '/usr/lib/nsvpn/openvpn-dns'
+RUN_DIR = '/run/nsvpn'
+NETNS_ETC = '/etc/netns'
+
+MAX_SLOTS = 16
+TABLE_BASE = 2000             # routing table of slot N = 2000 + N
+PROTO = '249'                 # route protocol tag: marks every route nsvpn owns
+WG_FWMARK = '0x5100'          # socket mark of WireGuard's own UDP
+PREF_WG_MARK = 18000          # fwmark 0x5100 -> main
+PREF_OVPN_IIF = 18100         # OpenVPN upstream forwarded from the veth -> main
+PREF_LINKS = 18200            # to link_base -> main
+PREF_LISTED = 20000           # + N: "only listed" table
+PREF_ALL = 29000              # "all" / "all except" table
+POLICIES = ('off', 'only_listed', 'all_except', 'all')
+RULE_TYPES = ('ip', 'cidr', 'domain')
+ALWAYS_DIRECT = ('169.254.0.0/16', '224.0.0.0/4', '255.255.255.255/32')
+
+# wg-quick keys that `wg setconf` does not understand
+WG_QUICK_ONLY = {'address', 'dns', 'mtu', 'table', 'preup', 'postup', 'predown', 'postdown',
+                 'saveconfig'}
+META = '# osmcvpn-meta: '
+
+# OpenVPN directives nsvpn removes from a profile: they run programs, write files, pick the
+# device, or are set by nsvpn itself (auth files, routing, DNS script)
+OVPN_STRIP = {
+    'up', 'down', 'down-pre', 'route-up', 'route-pre-down', 'ipchange', 'script-security', 'plugin',
+    'tls-verify', 'auth-user-pass-verify', 'client-connect', 'client-disconnect', 'learn-address',
+    'management', 'management-hold', 'management-query-passwords', 'management-client',
+    'daemon', 'log', 'log-append', 'writepid', 'status', 'cd', 'chroot', 'config', 'syslog',
+    'user', 'group', 'dev', 'dev-type', 'dev-node', 'auth-user-pass', 'askpass', 'auth-nocache',
+    'block-outside-dns', 'register-dns', 'route-method', 'win-sys', 'ip-win32', 'tap-sleep',
+    'service', 'dhcp-renew', 'dhcp-release', 'iproute', 'redirect-gateway', 'remote-random-hostname',
+}
+OVPN_MARKERS = ('# Managed by script.module.osmcsetting.vpn', '# osmcvpn-meta:',
+                '# --- provider config ---')
+OVPN_OURS_BEGIN = '# --- added by the OSMC VPN module, do not edit below ---'
+
+
+class NsvpnError(Exception):
+    """An error with a message meant for the user."""
+
+
+# --------------------------------------------------------------------------- running commands
+
+class Runner(object):
+    """Runs commands, or prints them with --dry-run. Queries always run when possible."""
+
+    def __init__(self, dry_run):
+        self.dry_run = dry_run
+
+    def run(self, args, stdin=None, check=True, ns=None):
+        if ns:
+            args = ['ip', 'netns', 'exec', ns] + list(args)
+        if self.dry_run:
+            print('+ ' + ' '.join(shlex.quote(a) for a in args))
+            if stdin:
+                for line in stdin.rstrip('\n').split('\n'):
+                    print('    | ' + line)
+            return ''
+        try:
+            proc = subprocess.run(args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  universal_newlines=True, timeout=60)
+        except FileNotFoundError:
+            raise NsvpnError('%s: command not found' % args[0])
+        if check and proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip().splitlines()
+            raise NsvpnError('%s failed: %s' % (' '.join(args[:4]), err[-1] if err else proc.returncode))
+        return proc.stdout
+
+    def query(self, args):
+        """Read-only command; returns '' if it cannot run (e.g. in a dry run off-device)."""
+        try:
+            proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  universal_newlines=True, timeout=30)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return ''
+        return proc.stdout if proc.returncode == 0 else ''
+
+    def ok(self, args):
+        """True if the command succeeds (always False in a dry run)."""
+        if self.dry_run:
+            return False
+        try:
+            return subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  timeout=30).returncode == 0
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
+
+    def read(self, path):
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                return handle.read()
+        except OSError:
+            return None
+
+    def write(self, path, content, mode=0o644):
+        if self.dry_run:
+            print('+ write %s (mode %o)' % (path, mode))
+            for line in content.rstrip('\n').split('\n'):
+                print('    | ' + line)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+
+    def remove(self, path):
+        if self.dry_run:
+            print('+ rm -f %s' % path)
+            return
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def iptables_restore():
+    for name in ('iptables-legacy-restore', 'iptables-restore'):
+        for folder in ('/usr/sbin', '/sbin', '/usr/bin'):
+            if os.path.exists(os.path.join(folder, name)):
+                return name
+    return 'iptables-restore'
+
+
+# --------------------------------------------------------------------------- configuration
+
+def load_config(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        raise NsvpnError('%s does not exist' % path)
+    except ValueError as error:
+        raise NsvpnError('%s is not valid JSON: %s' % (path, error))
+    return validate_config(data)
+
+
+def validate_config(data):
+    if not isinstance(data, dict) or data.get('version') != 1:
+        raise NsvpnError('routing.json: "version": 1 is required')
+    try:
+        base = ipaddress.ip_network(data.get('link_base', '10.239.0.0/16'), strict=True)
+    except ValueError:
+        raise NsvpnError('routing.json: link_base must be a network such as 10.239.0.0/16')
+    if base.version != 4 or base.prefixlen != 16:
+        raise NsvpnError('routing.json: link_base must be an IPv4 /16')
+    data['link_base'] = str(base)
+
+    slots, labels, profiles = set(), set(), set()
+    for ns in data.get('namespaces', []):
+        slot = ns.get('slot')
+        if not isinstance(slot, int) or not 0 <= slot < MAX_SLOTS or slot in slots:
+            raise NsvpnError('routing.json: slot %r must be unique and 0 to %d' % (slot, MAX_SLOTS - 1))
+        slots.add(slot)
+        label = ns.get('label', '')
+        if not isinstance(label, str) or not 1 <= len(label) <= 32 or label in labels:
+            raise NsvpnError('routing.json: slot %d needs a unique label of 1 to 32 characters' % slot)
+        labels.add(label)
+        profile = ns.get('profile') or {}
+        if profile.get('kind') not in ('wireguard', 'openvpn'):
+            raise NsvpnError('slot %d: profile kind must be wireguard or openvpn' % slot)
+        key = (profile.get('kind'), profile.get('name'))
+        if not profile.get('name') or key in profiles:
+            raise NsvpnError('slot %d: profile name missing or used by another namespace' % slot)
+        profiles.add(key)
+        if ns.get('policy') not in POLICIES:
+            raise NsvpnError('slot %d: policy must be one of %s' % (slot, ', '.join(POLICIES)))
+        ns.setdefault('block_when_down', True)
+        ns.setdefault('rules', [])
+        ns.setdefault('exceptions', [])
+        ns.setdefault('apps', [])
+        if ns['rules'] and ns['policy'] != 'only_listed':
+            raise NsvpnError('slot %d: "rules" are only used with policy only_listed' % slot)
+        if ns['exceptions'] and ns['policy'] != 'all_except':
+            raise NsvpnError('slot %d: "exceptions" are only used with policy all_except' % slot)
+        entries = ns['rules'] + ns['exceptions']
+        if len(entries) > 256:
+            raise NsvpnError('slot %d: at most 256 rules or exceptions' % slot)
+        for entry in entries:
+            validate_entry(slot, entry)
+    return data
+
+
+def validate_entry(slot, entry):
+    kind, value = entry.get('type'), entry.get('value')
+    if kind not in RULE_TYPES or not isinstance(value, str):
+        raise NsvpnError('slot %d: invalid rule %r' % (slot, entry))
+    if kind in ('ip', 'cidr'):
+        try:
+            net = ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            raise NsvpnError('slot %d: %r is not an IP address or network' % (slot, value))
+        entry['value'] = str(net)
+    elif not re.match(r'^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))+\.?$',
+                      value):
+        raise NsvpnError('slot %d: %r is not a domain name' % (slot, value))
+
+
+def find_ns(config, slot):
+    for ns in config.get('namespaces', []):
+        if ns['slot'] == slot:
+            return ns
+    raise NsvpnError('no namespace with slot %d in routing.json' % slot)
+
+
+class Link(object):
+    """Names and addresses of one slot."""
+
+    def __init__(self, link_base, slot):
+        base = ipaddress.ip_network(link_base)
+        net = list(base.subnets(new_prefix=24))[slot]
+        hosts = list(next(net.subnets(new_prefix=30)).hosts())
+        self.slot = slot
+        self.ns = 'nsvpn%d' % slot
+        self.veth = 'veth-nsvpn%d' % slot
+        self.peer = 'uplink0'
+        self.wg_host = 'wgns%d' % slot
+        self.subnet = str(next(net.subnets(new_prefix=30)))
+        self.host_ip = str(hosts[0])
+        self.ns_ip = str(hosts[1])
+        self.table = str(TABLE_BASE + slot)
+
+
+# --------------------------------------------------------------------------- WireGuard profile
+
+def find_wg_profile(name):
+    """A VPN module profile (osmcwg*.conf with that name in its metadata), else /etc/wireguard/<name>.conf."""
+    for path in sorted(glob.glob(os.path.join(WG_DIR, 'osmcwg*.conf'))):
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                for line in handle:
+                    if line.startswith(META) and json.loads(line[len(META):]).get('name') == name:
+                        return path
+        except (OSError, ValueError):
+            continue
+    if re.match(r'^[A-Za-z0-9_=+.-]{1,32}$', name):
+        path = os.path.join(WG_DIR, name + '.conf')
+        if os.path.exists(path):
+            return path
+    raise NsvpnError('WireGuard profile "%s" not found in %s' % (name, WG_DIR))
+
+
+def parse_wg_profile(text):
+    """Split a wg-quick config into what `wg setconf` takes and the interface settings we apply."""
+    setconf, section = [], None
+    info = {'addresses': [], 'dns': [], 'mtu': None, 'allowed': [], 'skipped': []}
+    for raw in text.replace('\r', '').split('\n'):
+        line = raw.split('#', 1)[0].strip()
+        if not line:
+            continue
+        header = re.match(r'^\[(\w+)\]$', line)
+        if header:
+            section = header.group(1).lower()
+            setconf.append(line)
+            continue
+        key, sep, value = line.partition('=')
+        if not sep:
+            continue
+        key, value = key.strip(), value.strip()
+        low = key.lower()
+        if section == 'interface' and low == 'postup' and '/dns.sh up ' in value:
+            # profiles made by the My OSMC VPN module set DNS through its dns.sh, not DNS =
+            words = value.split()
+            if '%i' in words:
+                info['dns'] += [w for w in words[words.index('%i') + 1:] if re.match(r'^[0-9a-fA-F:.]+$', w)]
+            continue
+        if section == 'interface' and low in WG_QUICK_ONLY:
+            items = [v.strip() for v in value.split(',') if v.strip()]
+            if low == 'address':
+                info['addresses'] += items
+            elif low == 'dns':
+                info['dns'] += [v for v in items if re.match(r'^[0-9a-fA-F:.]+$', v)]
+            elif low == 'mtu':
+                info['mtu'] = int(value)
+            else:
+                info['skipped'].append(key)
+            continue
+        if section == 'interface' and low == 'fwmark':
+            continue                      # nsvpn sets its own mark
+        if section == 'peer' and low == 'allowedips':
+            info['allowed'] += [v.strip() for v in value.split(',') if v.strip()]
+        setconf.append('%s = %s' % (key, value))
+    if not any(l.lower() == '[peer]' for l in setconf):
+        raise NsvpnError('the profile has no [Peer] section')
+    if not info['addresses']:
+        raise NsvpnError('the profile has no Address')
+    return '\n'.join(setconf) + '\n', info
+
+
+# --------------------------------------------------------------------------- state
+
+def active_slots():
+    found = []
+    for path in glob.glob('/run/netns/nsvpn*'):
+        match = re.match(r'^nsvpn(\d+)$', os.path.basename(path))
+        if match:
+            found.append(int(match.group(1)))
+    return sorted(found)
+
+
+def whole_device_tunnels(runner):
+    out = runner.query(['systemctl', 'list-units', '--state=active', '--plain', '--no-legend',
+                        'wg-quick@osmcwg*', 'openvpn-client@osmcvpn-*'])
+    return [line.split()[0] for line in out.splitlines() if line.strip()]
+
+
+def connected_subnets(runner, link):
+    """IPv4 subnets directly connected in main (the LAN), except our own veth links."""
+    nets = []
+    for line in runner.query(['ip', '-4', '-o', 'route', 'show', 'table', 'main', 'scope', 'link']).splitlines():
+        parts = line.split()
+        if not parts or parts[0] == 'default':
+            continue
+        dev = parts[parts.index('dev') + 1] if 'dev' in parts else ''
+        if dev.startswith('veth-nsvpn'):
+            continue
+        try:
+            nets.append(str(ipaddress.ip_network(parts[0], strict=False)))
+        except ValueError:
+            continue
+    return nets
+
+
+def check_link_base(runner, config):
+    base = ipaddress.ip_network(config['link_base'])
+    for line in runner.query(['ip', '-4', '-o', 'route', 'show', 'table', 'all']).splitlines():
+        parts = line.split()
+        if not parts or parts[0] in ('default', 'broadcast', 'local', 'unreachable', 'throw'):
+            continue
+        if 'veth-nsvpn' in line or ('proto %s' % PROTO) in line:
+            continue
+        try:
+            net = ipaddress.ip_network(parts[0], strict=False)
+        except ValueError:
+            continue
+        if net.version == 4 and net.overlaps(base) and not net.is_loopback:
+            raise NsvpnError('link_base %s overlaps the existing route %s - choose another link_base'
+                             % (base, net))
+
+
+# --------------------------------------------------------------------------- building blocks
+
+def kill_switch_rules(link, tunnel='wg0', endpoints=()):
+    """Namespace firewall: default drop, only the tunnel, no inbound connections.
+
+    endpoints: (ip, proto, port) of OpenVPN servers, the only things reachable through the veth.
+    """
+    lines = [
+        '*filter',
+        ':INPUT DROP [0:0]',
+        ':FORWARD DROP [0:0]',
+        ':OUTPUT DROP [0:0]',
+        '-A INPUT -i lo -j ACCEPT',
+        '-A OUTPUT -o lo -j ACCEPT',
+        '-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT',
+        '-A OUTPUT -o %s -j ACCEPT' % tunnel,
+    ]
+    for ip, proto, port in endpoints:
+        lines.append('-A OUTPUT -o %s -d %s/32 -p %s --dport %d -j ACCEPT' % (link.peer, ip, proto, port))
+    lines += [
+        '-A FORWARD -i %s -o %s -j ACCEPT' % (link.peer, tunnel),
+        '-A FORWARD -i %s -o %s -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT' % (tunnel, link.peer),
+        'COMMIT',
+        '*nat',
+        ':PREROUTING ACCEPT [0:0]',
+        ':INPUT ACCEPT [0:0]',
+        ':OUTPUT ACCEPT [0:0]',
+        ':POSTROUTING ACCEPT [0:0]',
+        '-A POSTROUTING -o %s -j MASQUERADE' % tunnel,
+        'COMMIT',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+def host_route_batch(ns, link, lan):
+    """`ip -batch` lines for the slot's table and rules."""
+    via = 'via %s dev %s' % (link.ns_ip, link.veth)
+    tail = 'proto %s table %s' % (PROTO, link.table)
+    lines = []
+    skipped = []
+    policy = ns['policy']
+    if policy == 'only_listed':
+        for entry in ns['rules']:
+            if entry['type'] == 'domain' or ':' in entry['value']:
+                skipped.append(entry['value'])
+                continue
+            lines.append('route add %s %s metric 100 %s' % (entry['value'], via, tail))
+            if ns['block_when_down']:
+                lines.append('route add unreachable %s metric 4000 %s' % (entry['value'], tail))
+        pref = PREF_LISTED + link.slot
+    else:
+        lines.append('route add default %s metric 100 %s' % (via, tail))
+        if ns['block_when_down']:
+            lines.append('route add unreachable default metric 4000 %s' % tail)
+        direct = list(dict.fromkeys(lan + list(ALWAYS_DIRECT)))
+        if policy == 'all_except':
+            for entry in ns['exceptions']:
+                if entry['type'] == 'domain' or ':' in entry['value']:
+                    skipped.append(entry['value'])
+                elif entry['value'] not in direct:
+                    direct.append(entry['value'])
+        for net in direct:
+            lines.append('route add throw %s %s' % (net, tail))
+        pref = PREF_ALL
+    rules = ['rule add pref %d fwmark %s lookup main' % (PREF_WG_MARK, WG_FWMARK)]
+    if ns['profile']['kind'] == 'openvpn':
+        rules.append('rule add pref %d iif %s lookup main' % (PREF_OVPN_IIF, link.veth))
+    rules += [
+        'rule add pref %d to %s lookup main' % (PREF_LINKS, ns['_link_base']),
+        'rule add pref %d lookup %s' % (pref, link.table),
+    ]
+    return lines, rules, skipped
+
+
+def remove_rules(runner, link):
+    for pref in (PREF_WG_MARK, PREF_OVPN_IIF, PREF_LINKS, PREF_LISTED + link.slot, PREF_ALL):
+        if runner.dry_run:
+            runner.run(['ip', 'rule', 'del', 'pref', str(pref)], check=False)
+            continue
+        for _ in range(8):                        # a pref may hold several rules
+            if not runner.query(['ip', 'rule', 'show', 'pref', str(pref)]).strip():
+                break
+            runner.run(['ip', 'rule', 'del', 'pref', str(pref)], check=False)
+
+
+def apply_routes(runner, config, ns, link):
+    ns['_link_base'] = config['link_base']
+    lan = connected_subnets(runner, link)
+    routes, rules, skipped = host_route_batch(ns, link, lan)
+    remove_rules(runner, link)
+    runner.run(['ip', 'route', 'flush', 'table', link.table], check=False)
+    runner.run(['ip', '-batch', '-'], stdin='\n'.join(routes + rules) + '\n')
+    if not runner.dry_run:
+        runner.run(['ip', 'route', 'flush', 'cache'], check=False)
+    if skipped:
+        print('note: not applied yet (domain rules need nsvpn-dns, IPv6 comes later): %s'
+              % ', '.join(skipped))
+    if ns['policy'] != 'only_listed':
+        print('note: kept direct: %s' % ', '.join(lan + list(ALWAYS_DIRECT)))
+
+
+# --------------------------------------------------------------------------- OpenVPN profile
+
+def find_ovpn_profile(name):
+    """Returns (config path, auth file or None, passphrase file or None)."""
+    if not re.match(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$', name):
+        raise NsvpnError('invalid OpenVPN profile name "%s"' % name)
+    for folder in OVPN_DIRS:
+        for filename in ('osmcvpn-%s.conf' % name, '%s.conf' % name, '%s.ovpn' % name):
+            path = os.path.join(folder, filename)
+            if os.path.isfile(path):
+                stem = os.path.splitext(path)[0]
+                auth = stem + '.auth' if os.path.isfile(stem + '.auth') else None
+                passphrase = stem + '.pass' if os.path.isfile(stem + '.pass') else None
+                return path, auth, passphrase
+    raise NsvpnError('OpenVPN profile "%s" not found in %s' % (name, ', '.join(OVPN_DIRS)))
+
+
+def parse_ovpn_profile(text):
+    """Keep the provider's settings, take out what nsvpn controls. Returns (lines, info)."""
+    if OVPN_OURS_BEGIN in text:                   # the VPN module's own additions
+        text = text.split(OVPN_OURS_BEGIN, 1)[0]
+    kept, block = [], None
+    info = {'remotes': [], 'proto': None, 'port': None, 'needs_auth': False, 'inline_auth': False,
+            'removed': set()}
+    for raw in text.replace('\r', '').split('\n'):
+        line = raw.rstrip()
+        stripped = line.strip()
+        if block:
+            kept.append(line)
+            if stripped.lower() == '</%s>' % block:
+                block = None
+            continue
+        opening = re.match(r'^<([A-Za-z0-9-]+)>$', stripped)
+        if opening:
+            block = opening.group(1).lower()
+            if block == 'connection':
+                raise NsvpnError('<connection> blocks are not supported yet; use plain remote lines')
+            if block == 'auth-user-pass':
+                info['needs_auth'] = info['inline_auth'] = True
+            kept.append(line)
+            continue
+        if not stripped or stripped[0] in '#;':
+            continue
+        tokens = stripped.split()
+        directive = tokens[0].lower().lstrip('-')
+        if directive == 'remote':
+            if len(tokens) < 2:
+                continue
+            info['remotes'].append((tokens[1], tokens[2] if len(tokens) > 2 else None,
+                                    tokens[3] if len(tokens) > 3 else None))
+            continue
+        if directive in ('dev', 'dev-type') and len(tokens) > 1 and tokens[1].lower().startswith('tap'):
+            raise NsvpnError('TAP profiles are not supported; nsvpn needs a TUN (routed) profile')
+        if directive == 'proto' and len(tokens) > 1:
+            info['proto'] = tokens[1]
+        if directive in ('port', 'rport') and len(tokens) > 1:
+            info['port'] = tokens[1]
+        if directive == 'auth-user-pass':
+            info['needs_auth'] = True
+        if directive in OVPN_STRIP:
+            info['removed'].add(directive)
+            continue
+        kept.append(line)
+    if block:
+        raise NsvpnError('the profile has an unterminated <%s> block' % block)
+    if not info['remotes']:
+        raise NsvpnError('the profile has no "remote" line')
+    return kept, info
+
+
+def norm_proto(proto):
+    proto = (proto or 'udp').lower()
+    if proto.startswith('udp'):
+        return 'udp'
+    if proto.startswith('tcp'):
+        return 'tcp'
+    raise NsvpnError('unsupported protocol "%s" in the profile' % proto)
+
+
+def resolve_remotes(info, resolver=None):
+    """Resolve every remote on the host. Returns [(ip, proto, port)] in the profile's order."""
+    import socket
+    resolver = resolver or socket.getaddrinfo
+    endpoints = []
+    for host, port, proto in info['remotes']:
+        proto = norm_proto(proto or info['proto'])
+        try:
+            port = int(port or info['port'] or 1194)
+        except ValueError:
+            raise NsvpnError('invalid port in remote %s' % host)
+        try:
+            ips = [str(ipaddress.IPv4Address(host))]
+        except ValueError:
+            try:
+                answers = resolver(host, port, socket.AF_INET,
+                                   socket.SOCK_DGRAM if proto == 'udp' else socket.SOCK_STREAM)
+            except OSError:
+                raise NsvpnError('could not resolve the OpenVPN server %s' % host)
+            ips = list(dict.fromkeys(a[4][0] for a in answers))[:8]
+        for ip in ips:
+            if (ip, proto, port) not in endpoints:
+                endpoints.append((ip, proto, port))
+    if not endpoints:
+        raise NsvpnError('no IPv4 address for any OpenVPN server in the profile')
+    return endpoints
+
+
+def render_ovpn(kept, endpoints, slot, profile_dir, auth=None, passphrase=None):
+    lines = ['# generated by nsvpnctl for nsvpn%d - do not edit' % slot,
+             'cd %s' % profile_dir] + kept
+    for ip, proto, port in endpoints:
+        lines.append('remote %s %d %s' % (ip, port, proto))
+    lines += [
+        '# --- nsvpn ---',
+        'dev tun0',
+        'dev-type tun',
+        'redirect-gateway def1',
+        'pull-filter ignore "redirect-gateway"',
+        'pull-filter ignore "ifconfig-ipv6"',
+        'pull-filter ignore "route-ipv6"',
+        'script-security 2',
+        'up "%s %d"' % (OVPN_DNS_SCRIPT, slot),
+        'up-restart',
+    ]
+    if auth:
+        lines.append('auth-user-pass %s' % auth)
+    if passphrase:
+        lines.append('askpass %s' % passphrase)
+    return '\n'.join(lines) + '\n'
+
+
+# --------------------------------------------------------------------------- host forwarding (OpenVPN)
+
+def iptables_bin():
+    for name in ('iptables-legacy', 'iptables'):
+        for folder in ('/usr/sbin', '/sbin', '/usr/bin'):
+            if os.path.exists(os.path.join(folder, name)):
+                return name
+    return 'iptables'
+
+
+def host_firewall_rules(link, endpoints, block_other_forward):
+    """Host chains for an OpenVPN namespace: forward only its server traffic and NAT it."""
+    lines = ['*filter', ':NSVPN-FWD - [0:0]']
+    for ip, proto, port in endpoints:
+        lines.append('-A NSVPN-FWD -i %s -s %s/32 -d %s/32 -p %s --dport %d -j ACCEPT'
+                     % (link.veth, link.ns_ip, ip, proto, port))
+    lines += [
+        '-A NSVPN-FWD -o %s -d %s/32 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT'
+        % (link.veth, link.ns_ip),
+        '-A NSVPN-FWD -i %s -j DROP' % link.veth,
+    ]
+    if block_other_forward:
+        # nsvpn switched forwarding on: forward nothing else, except connman tethering
+        lines += ['-A NSVPN-FWD -i tether -j RETURN',
+                  '-A NSVPN-FWD -o tether -j RETURN',
+                  '-A NSVPN-FWD -j DROP']
+    lines += ['COMMIT', '*nat', ':NSVPN-POST - [0:0]',
+              '-A NSVPN-POST -s %s/32 ! -o %s -j MASQUERADE' % (link.ns_ip, link.veth),
+              'COMMIT']
+    return '\n'.join(lines) + '\n'
+
+
+HOST_JUMPS = (('filter', 'FORWARD', 'NSVPN-FWD'), ('nat', 'POSTROUTING', 'NSVPN-POST'))
+FORWARD_SAVED = os.path.join(RUN_DIR, 'ip_forward.saved')
+FORWARD_SYSCTL = '/proc/sys/net/ipv4/ip_forward'
+
+
+def host_forward_up(runner, link, endpoints):
+    current = (runner.read(FORWARD_SYSCTL) or '0').strip()
+    block_other = current == '0'
+    if block_other:
+        runner.write(FORWARD_SAVED, '0\n', 0o600)
+    runner.run([iptables_restore(), '--noflush'], stdin=host_firewall_rules(link, endpoints, block_other))
+    ipt = iptables_bin()
+    for table, chain, target in HOST_JUMPS:
+        if not runner.ok([ipt, '-t', table, '-C', chain, '-j', target]):
+            runner.run([ipt, '-t', table, '-I', chain, '1', '-j', target])
+    runner.run(['sysctl', '-q', '-w', 'net.ipv4.ip_forward=1'])
+
+
+def host_forward_down(runner):
+    ipt = iptables_bin()
+    for table, chain, target in HOST_JUMPS:
+        for _ in range(8):
+            if not runner.dry_run and not runner.ok([ipt, '-t', table, '-C', chain, '-j', target]):
+                break
+            runner.run([ipt, '-t', table, '-D', chain, '-j', target], check=False)
+            if runner.dry_run:
+                break
+        runner.run([ipt, '-t', table, '-F', target], check=False)
+        runner.run([ipt, '-t', table, '-X', target], check=False)
+    if runner.dry_run or os.path.exists(FORWARD_SAVED):
+        runner.run(['sysctl', '-q', '-w', 'net.ipv4.ip_forward=0'], check=False)
+        runner.remove(FORWARD_SAVED)
+
+
+# --------------------------------------------------------------------------- commands
+
+def prepare_wireguard(ns):
+    path = find_wg_profile(ns['profile']['name'])
+    with open(path, 'r', encoding='utf-8') as handle:
+        setconf, info = parse_wg_profile(handle.read())
+    v4 = [a for a in info['addresses'] if ':' not in a]
+    if not v4:
+        raise NsvpnError('the profile has no IPv4 Address (IPv6 comes in a later milestone)')
+    if len(v4) != len(info['addresses']):
+        print('note: IPv6 addresses in the profile are skipped (IPv6 comes in a later milestone)')
+    if not any(a in ('0.0.0.0/0', '0.0.0.0/1') for a in info['allowed']):
+        print('warning: AllowedIPs (%s) does not cover all of IPv4 - traffic outside it is dropped'
+              % ', '.join(info['allowed']))
+    if not info['dns']:
+        print('warning: the profile has no DNS - apps inside the namespace cannot resolve names')
+    return {'kind': 'wireguard', 'path': path, 'tunnel': 'wg0', 'endpoints': [],
+            'setconf': setconf, 'addresses': v4, 'mtu': info['mtu'],
+            'dns': [s for s in info['dns'] if ':' not in s][:3]}
+
+
+def prepare_openvpn(ns, slot):
+    path, auth, passphrase = find_ovpn_profile(ns['profile']['name'])
+    with open(path, 'r', encoding='utf-8') as handle:
+        kept, info = parse_ovpn_profile(handle.read())
+    if info['needs_auth'] and not info['inline_auth'] and not auth:
+        raise NsvpnError('the profile needs a username and password: put them on two lines in %s.auth '
+                         '(mode 600)' % os.path.splitext(path)[0])
+    endpoints = resolve_remotes(info)
+    noisy = sorted(info['removed'] - {'auth-user-pass', 'askpass', 'auth-nocache', 'dev', 'dev-type',
+                                      'redirect-gateway', 'block-outside-dns', 'register-dns'})
+    if noisy:
+        print('note: removed from the profile, nsvpn handles these itself: %s' % ', '.join(noisy))
+    config = render_ovpn(kept, endpoints, slot, os.path.dirname(path),
+                         auth if info['needs_auth'] and not info['inline_auth'] else None, passphrase)
+    return {'kind': 'openvpn', 'path': path, 'tunnel': 'tun0', 'endpoints': endpoints, 'config': config}
+
+
+def bring_up_wireguard(runner, link, tunnel):
+    runner.run(['modprobe', 'wireguard'], check=False)
+    runner.run(['ip', 'link', 'add', link.wg_host, 'type', 'wireguard'])
+    conf = os.path.join(RUN_DIR, '%s.setconf' % link.wg_host)
+    runner.write(conf, tunnel['setconf'], 0o600)
+    try:
+        runner.run(['wg', 'setconf', link.wg_host, conf])
+    finally:
+        runner.remove(conf)
+    runner.run(['wg', 'set', link.wg_host, 'fwmark', WG_FWMARK])
+    runner.run(['ip', 'link', 'set', link.wg_host, 'netns', link.ns])
+    runner.run(['ip', 'link', 'set', link.wg_host, 'name', 'wg0'], ns=link.ns)
+    for address in tunnel['addresses']:
+        runner.run(['ip', 'addr', 'add', address, 'dev', 'wg0'], ns=link.ns)
+    runner.run(['ip', 'link', 'set', 'wg0', 'mtu', str(tunnel['mtu'] or 1420), 'up'], ns=link.ns)
+    runner.run(['ip', 'route', 'add', 'default', 'dev', 'wg0'], ns=link.ns)
+    runner.write(os.path.join(NETNS_ETC, link.ns, 'resolv.conf'),
+                 ''.join('nameserver %s\n' % s for s in tunnel['dns']) or '# no DNS in the profile\n')
+
+
+def bring_up_openvpn(runner, link, tunnel):
+    # the namespace reaches its server through the host; the kill switch allows nothing else
+    runner.run(['ip', 'route', 'add', 'default', 'via', link.host_ip, 'dev', link.peer], ns=link.ns)
+    host_forward_up(runner, link, tunnel['endpoints'])
+    runner.write(os.path.join(RUN_DIR, link.ns, 'openvpn.conf'), tunnel['config'], 0o600)
+    runner.write(os.path.join(NETNS_ETC, link.ns, 'resolv.conf'), '# waiting for DNS from the server\n')
+    runner.run(['modprobe', 'tun'], check=False)
+    unit = OVPN_UNIT % link.slot
+    runner.run(['systemctl', 'reset-failed', unit], check=False)
+    runner.run(['systemctl', 'start', '--no-block', unit])
+    if runner.dry_run:
+        return
+    import time
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if 'UP' in runner.query(['ip', 'netns', 'exec', link.ns, 'ip', '-o', 'link', 'show', 'tun0']):
+            print('OpenVPN connected.')
+            return
+        if runner.query(['systemctl', 'is-active', unit]).strip() == 'failed':
+            break
+        time.sleep(1)
+    print('warning: OpenVPN is not connected yet - the kill switch holds traffic until it is. '
+          'Check: journalctl -u %s' % unit)
+
+
+def cmd_up(runner, config, slot):
+    ns = find_ns(config, slot)
+    if ns['policy'] == 'off':
+        raise NsvpnError('slot %d has policy "off" - nothing to start' % slot)
+    others = [s for s in active_slots() if s != slot]
+    if others:
+        raise NsvpnError('namespace slot %d is active; only one can be active at a time' % others[0])
+    if slot in active_slots():
+        raise NsvpnError('slot %d is already up - use: nsvpnctl down %d first' % (slot, slot))
+    tunnels = whole_device_tunnels(runner)
+    if tunnels:
+        raise NsvpnError('a whole-device VPN is connected (%s); disconnect it first' % ', '.join(tunnels))
+    check_link_base(runner, config)
+
+    link = Link(config['link_base'], slot)
+    if ns['profile']['kind'] == 'wireguard':
+        tunnel = prepare_wireguard(ns)
+    else:
+        tunnel = prepare_openvpn(ns, slot)
+
+    print('Bringing up %s ("%s") with %s profile %s' % (link.ns, ns['label'], tunnel['kind'], tunnel['path']))
+    try:
+        # namespace with the kill switch in place before any interface exists
+        runner.run(['ip', 'netns', 'add', link.ns])
+        runner.run(['ip', 'link', 'set', 'lo', 'up'], ns=link.ns)
+        runner.run(['sysctl', '-q', '-w', 'net.ipv4.ip_forward=1',
+                    'net.ipv6.conf.all.disable_ipv6=1', 'net.ipv6.conf.default.disable_ipv6=1'], ns=link.ns)
+        runner.run([iptables_restore()], ns=link.ns,
+                   stdin=kill_switch_rules(link, tunnel['tunnel'], tunnel['endpoints']))
+
+        # veth link host <-> namespace
+        runner.run(['ip', 'link', 'add', link.veth, 'type', 'veth', 'peer', 'name', link.peer,
+                    'netns', link.ns])
+        runner.run(['ip', 'addr', 'add', '%s/30' % link.host_ip, 'dev', link.veth])
+        runner.run(['sysctl', '-q', '-w', 'net.ipv4.conf.%s.rp_filter=2' % link.veth])
+        runner.run(['ip', 'link', 'set', link.veth, 'up'])
+        runner.run(['ip', 'addr', 'add', '%s/30' % link.ns_ip, 'dev', link.peer], ns=link.ns)
+        runner.run(['ip', 'link', 'set', link.peer, 'up'], ns=link.ns)
+
+        if tunnel['kind'] == 'wireguard':
+            bring_up_wireguard(runner, link, tunnel)
+        else:
+            bring_up_openvpn(runner, link, tunnel)
+
+        apply_routes(runner, config, ns, link)
+    except NsvpnError:
+        print('error during bring-up - cleaning up', file=sys.stderr)
+        teardown(runner, link, quiet=True)
+        raise
+    print('%s is up, policy %s.' % (link.ns, ns['policy']))
+
+
+def teardown(runner, link, quiet=False):
+    runner.run(['systemctl', 'stop', OVPN_UNIT % link.slot], check=False)
+    remove_rules(runner, link)
+    runner.run(['ip', 'route', 'flush', 'table', link.table], check=False)
+    host_forward_down(runner)
+    runner.run(['ip', 'netns', 'del', link.ns], check=False)       # destroys wg0/tun0 and uplink0
+    runner.run(['ip', 'link', 'del', link.veth], check=False)
+    runner.run(['ip', 'link', 'del', link.wg_host], check=False)
+    runner.remove(os.path.join(NETNS_ETC, link.ns, 'resolv.conf'))
+    runner.remove(os.path.join(RUN_DIR, link.ns, 'openvpn.conf'))
+    if not runner.dry_run:
+        for folder in (os.path.join(NETNS_ETC, link.ns), os.path.join(RUN_DIR, link.ns)):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
+    if not quiet:
+        print('%s is down; host routing is back to normal.' % link.ns)
+
+
+def cmd_down(runner, config, slot):
+    teardown(runner, Link(config['link_base'], slot))
+
+
+def cmd_routes(runner, config, slot):
+    if slot not in active_slots() and not runner.dry_run:
+        raise NsvpnError('slot %d is not up' % slot)
+    apply_routes(runner, config, find_ns(config, slot), Link(config['link_base'], slot))
+
+
+def cmd_status(runner, config):
+    slots = active_slots()
+    if not slots:
+        print('No namespace is active.')
+        return
+    import time
+    for slot in slots:
+        link = Link(config['link_base'], slot)
+        try:
+            ns = find_ns(config, slot)
+            label, policy, kind = ns['label'], ns['policy'], ns['profile']['kind']
+        except NsvpnError:
+            label, policy, kind = '?', '?', '?'
+        print('%s  "%s"  %s  policy %s' % (link.ns, label, kind, policy))
+        if kind == 'openvpn':
+            state = runner.query(['systemctl', 'is-active', OVPN_UNIT % slot]).strip() or 'unknown'
+            up = 'UP' in runner.query(['ip', 'netns', 'exec', link.ns, 'ip', '-o', 'link', 'show', 'tun0'])
+            print('  openvpn %s, tun0 %s' % (state, 'up' if up else 'missing'))
+        else:
+            out = runner.query(['ip', 'netns', 'exec', link.ns, 'wg', 'show', 'wg0', 'latest-handshakes'])
+            stamps = [int(p) for p in out.split() if p.isdigit()]
+            if stamps and max(stamps) > 0:
+                print('  handshake %d s ago' % int(time.time() - max(stamps)))
+            else:
+                print('  no handshake yet')
+        dns = runner.read(os.path.join(NETNS_ETC, link.ns, 'resolv.conf')) or ''
+        servers = [l.split()[1] for l in dns.splitlines() if l.startswith('nameserver')]
+        print('  namespace DNS: %s' % (', '.join(servers) or 'none'))
+        rules = runner.query(['ip', 'rule', 'show']).splitlines()
+        print('  rules: ' + '; '.join(r.strip() for r in rules
+                                      if link.table in r or WG_FWMARK in r or link.veth in r))
+        routes = runner.query(['ip', 'route', 'show', 'table', link.table]).splitlines()
+        print('  table %s: %d routes' % (link.table, len(routes)))
+
+
+def main(argv):
+    args = list(argv[1:])
+    dry_run = '--dry-run' in args
+    args = [a for a in args if a != '--dry-run']
+    config_path = CONFIG
+    if '--config' in args:
+        i = args.index('--config')
+        config_path = args[i + 1]
+        del args[i:i + 2]
+    if not args or args[0] in ('-h', '--help', 'help'):
+        print(__doc__.strip())
+        return 0
+    if args[0] == '--version':
+        print(VERSION)
+        return 0
+    command = args[0]
+    runner = Runner(dry_run)
+    try:
+        if command in ('up', 'down', 'routes') and os.geteuid() != 0 and not dry_run:
+            raise NsvpnError('run as root (sudo)')
+        config = load_config(config_path)
+        if command in ('up', 'down', 'routes'):
+            if len(args) != 2 or not args[1].isdigit():
+                raise NsvpnError('usage: nsvpnctl %s N' % command)
+            slot = int(args[1])
+            {'up': cmd_up, 'down': cmd_down, 'routes': cmd_routes}[command](runner, config, slot)
+        elif command == 'status':
+            cmd_status(runner, config)
+        elif command == 'check':
+            print('%s is valid: %d namespace(s).' % (config_path, len(config.get('namespaces', []))))
+        elif command == 'slot-of':
+            for ns in config.get('namespaces', []):
+                if len(args) > 1 and ns['label'] == args[1]:
+                    print(ns['slot'])
+                    return 0
+            raise NsvpnError('no namespace labelled %r' % (args[1] if len(args) > 1 else ''))
+        else:
+            raise NsvpnError('unknown command "%s" (see nsvpnctl --help)' % command)
+    except NsvpnError as error:
+        print('nsvpnctl: %s' % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

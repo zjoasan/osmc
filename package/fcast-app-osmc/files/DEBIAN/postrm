@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+ADDON_ID="service.fcast.receiver"
+ADDON_SRC="/usr/share/fcast-app-osmc/addon/$ADDON_ID"
+KODI_USER="${FCAST_KODI_USER:-osmc}"
+
+case "$1" in
+    remove|purge)
+        rm -f /etc/avahi/services/fcast-osmc.service
+        systemctl reload avahi-daemon 2>/dev/null || true
+        KODI_HOME=$(getent passwd "$KODI_USER" | cut -d: -f6 || true)
+        if [ -n "$KODI_HOME" ]; then
+            target="$KODI_HOME/.kodi/addons/$ADDON_ID"
+            if [ -L "$target" ] && [ "$(readlink "$target")" = "$ADDON_SRC" ]; then
+                rm -f "$target"
+            fi
+            if [ "$1" = purge ]; then
+                rm -rf "$KODI_HOME/.kodi/userdata/addon_data/$ADDON_ID"
+            fi
+        fi
+        ;;
+esac
+exit 0

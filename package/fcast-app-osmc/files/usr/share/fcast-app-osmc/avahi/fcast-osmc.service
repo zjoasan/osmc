@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Installed by fcast-app-osmc: announces the Kodi FCast receiver via mDNS -->
+<service-group>
+  <name replace-wildcards="yes">%h</name>
+  <service>
+    <type>_fcast._tcp</type>
+    <port>46899</port>
+  </service>
+  <!-- legacy service type still browsed by some older senders -->
+  <service>
+    <type>_fastcast._tcp</type>
+    <port>46899</port>
+  </service>
+</service-group>

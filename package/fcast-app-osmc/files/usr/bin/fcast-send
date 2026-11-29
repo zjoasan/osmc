@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Minimal FCast test sender, for testing the receiver without a phone.
+
+  fcast-send.py vero.local https://example.com/video.mp4
+  fcast-send.py vero.local --serve ~/Pictures/cat.jpg     # serves the file over HTTP itself
+  fcast-send.py vero.local --stop
+"""
+import argparse, functools, http.server, json, mimetypes, os, socket, struct, threading, time
+
+HDR = struct.Struct("<IB")
+NAMES = {6: "PlaybackUpdate", 7: "VolumeUpdate", 9: "PlaybackError", 11: "Version", 12: "Ping",
+         13: "Pong", 14: "Initial", 15: "PlayUpdate", 19: "Event"}
+
+
+def send(sock, op, body=None):
+    data = b"" if body is None else json.dumps(body).encode()
+    sock.sendall(HDR.pack(len(data) + 1, op) + data)
+
+
+def reader(sock):
+    try:
+        while True:
+            size, op = HDR.unpack(sock.recv(5, socket.MSG_WAITALL))
+            body = sock.recv(size - 1, socket.MSG_WAITALL) if size > 1 else b""
+            if op == 12:
+                send(sock, 13)
+            print("<-", NAMES.get(op, op), body.decode() if body else "")
+    except Exception:
+        pass
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("host")
+    p.add_argument("url", nargs="?")
+    p.add_argument("--serve", metavar="FILE")
+    p.add_argument("--mime")
+    p.add_argument("--stop", action="store_true")
+    p.add_argument("--port", type=int, default=46899)
+    p.add_argument("--wait", type=float, default=15)
+    a = p.parse_args()
+
+    sock = socket.create_connection((a.host, a.port), 5)
+    sock.settimeout(None)
+    threading.Thread(target=reader, args=(sock,), daemon=True).start()
+    send(sock, 11, {"version": 3})
+    send(sock, 14, {"displayName": socket.gethostname(), "appName": "fcast-send.py", "appVersion": "1"})
+    send(sock, 17, {"event": {"type": 0}})
+    send(sock, 17, {"event": {"type": 1}})
+
+    url = a.url
+    if a.serve:
+        path = os.path.abspath(a.serve)
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.path.dirname(path))
+        httpd = http.server.ThreadingHTTPServer(("0.0.0.0", 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect((socket.gethostbyname(a.host), 9))
+        url = "http://%s:%d/%s" % (u.getsockname()[0], httpd.server_address[1],
+                                    __import__("urllib.parse").parse.quote(os.path.basename(path)))
+    if a.stop:
+        send(sock, 4)
+    elif url:
+        mime = a.mime or mimetypes.guess_type(url.split("?")[0])[0] or "video/mp4"
+        print("-> Play", mime, url)
+        send(sock, 1, {"container": mime, "url": url})
+    time.sleep(a.wait)
+
+
+if __name__ == "__main__":
+    main()
