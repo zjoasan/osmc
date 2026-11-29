@@ -12,6 +12,7 @@
 import os
 
 import xbmcgui
+import osmc_notify_watcher
 from osmcsettings import service_entry
 from osmccommon.osmc_logging import StandardLogger
 
@@ -21,5 +22,6 @@ log = StandardLogger(ADDON_ID, os.path.basename(__file__)).log
 
 if __name__ == "__main__":
     log('Service starting ...')
+    osmc_notify_watcher.start()
     service_entry.Main(window=xbmcgui.Window(10000))
     log('Service shutdown.')
