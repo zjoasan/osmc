@@ -1,0 +1,48 @@
+#!/bin/sh
+set -e
+
+MODULE_ID="script.module.osmcsetting.vpn"
+TOGGLE_ID="script.osmc.vpntoggle"
+CTL="/usr/bin/osmc-addon-ctl"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+
+systemd_running() { [ -d /run/systemd/system ]; }
+
+case "$1" in
+    remove|upgrade|deconfigure)
+        # the VPN namespaces run on this package's code: stop them
+        if systemd_running; then
+            for unit in $(systemctl list-units --plain --no-legend 'nsvpn@*' 2>/dev/null | awk '{print $1}'); do
+                systemctl stop "$unit" || true
+            done
+        fi
+        # anything still up without its unit (started by hand)
+        for path in /run/netns/nsvpn*; do
+            [ -e "$path" ] || continue
+            slot=${path##*/nsvpn}
+            /usr/lib/nsvpn/nsvpnctl down "$slot" >/dev/null 2>&1 || true
+        done
+        ;;
+esac
+
+case "$1" in
+    remove|deconfigure)
+        if systemd_running; then
+            systemctl stop nsvpn-monitor.service || true
+        fi
+        systemctl disable nsvpn-monitor.service >/dev/null 2>&1 || true
+
+        # stop the add-ons cleanly before their files disappear; toggle first, it imports the module
+        if [ -x "$CTL" ]; then
+            "$CTL" disable "$TOGGLE_ID" || true
+            "$CTL" disable "$MODULE_ID" || true
+        fi
+        # My OSMC drops the VPN icon
+        if [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ]; then
+            timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0

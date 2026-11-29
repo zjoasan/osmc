@@ -1,0 +1,596 @@
+# Kodi Media Center language file
+# Addon Name: VPN
+# Addon id: script.module.osmcsetting.vpn
+msgid ""
+msgstr ""
+"Project-Id-Version: script.module.osmcsetting.vpn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en_GB\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgctxt "#32000"
+msgid "VPN"
+msgstr ""
+
+msgctxt "#32001"
+msgid "OpenVPN"
+msgstr ""
+
+msgctxt "#32002"
+msgid "WireGuard"
+msgstr ""
+
+msgctxt "#32004"
+msgid "Edit"
+msgstr ""
+
+msgctxt "#32005"
+msgid "Delete"
+msgstr ""
+
+msgctxt "#32007"
+msgid "Connect"
+msgstr ""
+
+msgctxt "#32008"
+msgid "Disconnect"
+msgstr ""
+
+msgctxt "#32009"
+msgid "No OpenVPN profiles yet.[CR][CR]Choose New and pick the .ovpn file from your VPN provider."
+msgstr ""
+
+msgctxt "#32010"
+msgid "No WireGuard profiles yet.[CR][CR]Choose New and import the .conf file from your VPN provider, or enter the keys by hand."
+msgstr ""
+
+msgctxt "#32012"
+msgid "Create, edit and remove OpenVPN and WireGuard profiles, and connect or disconnect them."
+msgstr ""
+
+msgctxt "#32013"
+msgid "Check"
+msgstr ""
+
+msgctxt "#32014"
+msgid "Store"
+msgstr ""
+
+msgctxt "#32015"
+msgid "Cancel"
+msgstr ""
+
+msgctxt "#32016"
+msgid "New OpenVPN profile"
+msgstr ""
+
+msgctxt "#32017"
+msgid "Edit OpenVPN profile"
+msgstr ""
+
+msgctxt "#32018"
+msgid "New WireGuard profile"
+msgstr ""
+
+msgctxt "#32019"
+msgid "Edit WireGuard profile"
+msgstr ""
+
+msgctxt "#32020"
+msgid "Name"
+msgstr ""
+
+msgctxt "#32021"
+msgid "Config file"
+msgstr ""
+
+msgctxt "#32022"
+msgid "Username"
+msgstr ""
+
+msgctxt "#32023"
+msgid "Password"
+msgstr ""
+
+msgctxt "#32024"
+msgid "Key passphrase"
+msgstr ""
+
+msgctxt "#32025"
+msgid "Use the VPN's DNS servers"
+msgstr ""
+
+msgctxt "#32026"
+msgid "Connect at boot"
+msgstr ""
+
+msgctxt "#32027"
+msgid "Import .conf file"
+msgstr ""
+
+msgctxt "#32028"
+msgid "Private key"
+msgstr ""
+
+msgctxt "#32029"
+msgid "Address"
+msgstr ""
+
+msgctxt "#32030"
+msgid "DNS servers"
+msgstr ""
+
+msgctxt "#32031"
+msgid "Peer public key"
+msgstr ""
+
+msgctxt "#32032"
+msgid "Preshared key"
+msgstr ""
+
+msgctxt "#32033"
+msgid "Endpoint"
+msgstr ""
+
+msgctxt "#32034"
+msgid "Allowed IPs"
+msgstr ""
+
+msgctxt "#32035"
+msgid "Persistent keepalive"
+msgstr ""
+
+msgctxt "#32036"
+msgid "MTU"
+msgstr ""
+
+msgctxt "#32037"
+msgid "Status"
+msgstr ""
+
+msgctxt "#32038"
+msgid "Server"
+msgstr ""
+
+msgctxt "#32039"
+msgid "Your public key"
+msgstr ""
+
+msgctxt "#32040"
+msgid "Interface"
+msgstr ""
+
+msgctxt "#32041"
+msgid "Yes"
+msgstr ""
+
+msgctxt "#32042"
+msgid "No"
+msgstr ""
+
+msgctxt "#32043"
+msgid "(not set)"
+msgstr ""
+
+msgctxt "#32044"
+msgid "(unchanged)"
+msgstr ""
+
+msgctxt "#32045"
+msgid "(required)"
+msgstr ""
+
+msgctxt "#32046"
+msgid "(stored)"
+msgstr ""
+
+msgctxt "#32048"
+msgid "Fill in the fields from a provider file"
+msgstr ""
+
+msgctxt "#32050"
+msgid "Short name: letters, digits, - and _."
+msgstr ""
+
+msgctxt "#32051"
+msgid "The .ovpn or .conf file from your VPN provider. Certificate files next to it are included automatically."
+msgstr ""
+
+msgctxt "#32052"
+msgid "Only needed if the provider asks for a login."
+msgstr ""
+
+msgctxt "#32053"
+msgid "Stored readable by root only."
+msgstr ""
+
+msgctxt "#32054"
+msgid "Only if the private key inside the config is password protected."
+msgstr ""
+
+msgctxt "#32055"
+msgid "Recommended. Uses the DNS servers of the VPN while connected, so lookups do not leak."
+msgstr ""
+
+msgctxt "#32056"
+msgid "Connect this profile automatically when the device starts. Only one profile can do this."
+msgstr ""
+
+msgctxt "#32057"
+msgid "Fill in all fields below from a WireGuard .conf file."
+msgstr ""
+
+msgctxt "#32058"
+msgid "This device's private key. Choose Generate to create a new key pair."
+msgstr ""
+
+msgctxt "#32059"
+msgid "Tunnel address(es) given by the provider, e.g. 10.2.0.2/32."
+msgstr ""
+
+msgctxt "#32060"
+msgid "Optional, e.g. 10.2.0.1. Used while the VPN is connected."
+msgstr ""
+
+msgctxt "#32061"
+msgid "The server's public key."
+msgstr ""
+
+msgctxt "#32062"
+msgid "Optional extra key, only if the provider gives one."
+msgstr ""
+
+msgctxt "#32063"
+msgid "Server address and port, e.g. vpn.example.com:51820."
+msgstr ""
+
+msgctxt "#32064"
+msgid "Traffic sent through the VPN. 0.0.0.0/0, ::/0 sends everything."
+msgstr ""
+
+msgctxt "#32065"
+msgid "Seconds, e.g. 25. Keeps the connection alive behind NAT."
+msgstr ""
+
+msgctxt "#32066"
+msgid "Usually empty (automatic), e.g. 1420."
+msgstr ""
+
+msgctxt "#32070"
+msgid "Browse this device…"
+msgstr ""
+
+msgctxt "#32071"
+msgid "Browse file sources…"
+msgstr ""
+
+msgctxt "#32072"
+msgid "Type or paste…"
+msgstr ""
+
+msgctxt "#32073"
+msgid "Generate a new key pair"
+msgstr ""
+
+msgctxt "#32074"
+msgid "Not checked yet."
+msgstr ""
+
+msgctxt "#32075"
+msgid "Check passed"
+msgstr ""
+
+msgctxt "#32076"
+msgid "Check failed"
+msgstr ""
+
+msgctxt "#32077"
+msgid "These settings have not passed a check. Store them anyway?"
+msgstr ""
+
+msgctxt "#32078"
+msgid "Stored"
+msgstr ""
+
+msgctxt "#32079"
+msgid "Delete \"%s\"?"
+msgstr ""
+
+msgctxt "#32080"
+msgid "Are you really sure?[CR][CR]The profile \"%s\" will be disconnected and its configuration and keys removed. This cannot be undone."
+msgstr ""
+
+msgctxt "#32081"
+msgid "Deleted"
+msgstr ""
+
+msgctxt "#32082"
+msgid "Please fill in: %s"
+msgstr ""
+
+msgctxt "#32083"
+msgid "Error"
+msgstr ""
+
+msgctxt "#32084"
+msgid "Keep"
+msgstr ""
+
+msgctxt "#32085"
+msgid "Discard your changes?"
+msgstr ""
+
+msgctxt "#32086"
+msgid "Imported %s."
+msgstr ""
+
+msgctxt "#32087"
+msgid "Missing files referenced by the config: %s"
+msgstr ""
+
+msgctxt "#32088"
+msgid "This config needs your VPN username and password."
+msgstr ""
+
+msgctxt "#32089"
+msgid "Ignored settings: %s"
+msgstr ""
+
+msgctxt "#32090"
+msgid "New key pair created. Register this public key with your VPN provider:[CR][CR]%s"
+msgstr ""
+
+msgctxt "#32091"
+msgid "Could not read %s."
+msgstr ""
+
+msgctxt "#32092"
+msgid "Connected"
+msgstr ""
+
+msgctxt "#32093"
+msgid "Connecting"
+msgstr ""
+
+msgctxt "#32094"
+msgid "No handshake yet"
+msgstr ""
+
+msgctxt "#32095"
+msgid "Failed"
+msgstr ""
+
+msgctxt "#32096"
+msgid "Disconnected"
+msgstr ""
+
+msgctxt "#32097"
+msgid "at boot"
+msgstr ""
+
+msgctxt "#32098"
+msgid "Connected: %s"
+msgstr ""
+
+msgctxt "#32099"
+msgid "VPN disconnected"
+msgstr ""
+
+msgctxt "#32100"
+msgid "VPN connection lost: %s"
+msgstr ""
+
+msgctxt "#32101"
+msgid "No VPN profiles yet. Add one in My OSMC > VPN."
+msgstr ""
+
+msgctxt "#32102"
+msgid "Choose a VPN profile"
+msgstr ""
+
+msgctxt "#32103"
+msgid "Connect %s"
+msgstr ""
+
+msgctxt "#32104"
+msgid "Disconnect %s"
+msgstr ""
+
+msgctxt "#32105"
+msgid "Toggling VPN failed"
+msgstr ""
+
+
+msgctxt "#32110"
+msgid "Routing"
+msgstr ""
+
+msgctxt "#32111"
+msgid "No VPN namespaces yet.[CR][CR]Choose New to send chosen destinations, or everything except your home network, through one of your VPN profiles."
+msgstr ""
+
+msgctxt "#32112"
+msgid "Name"
+msgstr ""
+
+msgctxt "#32113"
+msgid "VPN profile"
+msgstr ""
+
+msgctxt "#32114"
+msgid "Routing mode"
+msgstr ""
+
+msgctxt "#32115"
+msgid "Off"
+msgstr ""
+
+msgctxt "#32116"
+msgid "Only listed destinations"
+msgstr ""
+
+msgctxt "#32117"
+msgid "Everything except exceptions"
+msgstr ""
+
+msgctxt "#32118"
+msgid "Everything"
+msgstr ""
+
+msgctxt "#32119"
+msgid "Destinations through the VPN"
+msgstr ""
+
+msgctxt "#32120"
+msgid "Exceptions, not through the VPN"
+msgstr ""
+
+msgctxt "#32121"
+msgid "Block when the VPN is down"
+msgstr ""
+
+msgctxt "#32122"
+msgid "Start at boot"
+msgstr ""
+
+msgctxt "#32123"
+msgid "Save"
+msgstr ""
+
+msgctxt "#32124"
+msgid "New VPN namespace"
+msgstr ""
+
+msgctxt "#32125"
+msgid "Edit VPN namespace"
+msgstr ""
+
+msgctxt "#32126"
+msgid "Add IP address or network"
+msgstr ""
+
+msgctxt "#32127"
+msgid "Add domain name"
+msgstr ""
+
+msgctxt "#32128"
+msgid "Add the server of what is playing"
+msgstr ""
+
+msgctxt "#32129"
+msgid "Remove %s?"
+msgstr ""
+
+msgctxt "#32130"
+msgid "Not a valid IP address or network.[CR]Examples: 203.0.113.10 or 198.51.100.0/24"
+msgstr ""
+
+msgctxt "#32131"
+msgid "Not a valid domain name.[CR]Example: svtplay.se"
+msgstr ""
+
+msgctxt "#32132"
+msgid "Nothing is playing, or what is playing has no network server."
+msgstr ""
+
+msgctxt "#32133"
+msgid "Added %s.[CR]Current addresses: %s"
+msgstr ""
+
+msgctxt "#32134"
+msgid "Create an OpenVPN or WireGuard profile first, in the OpenVPN or WireGuard folder."
+msgstr ""
+
+msgctxt "#32135"
+msgid "Give the namespace a name."
+msgstr ""
+
+msgctxt "#32136"
+msgid "Choose a VPN profile."
+msgstr ""
+
+msgctxt "#32137"
+msgid "Another namespace is already called \"%s\"."
+msgstr ""
+
+msgctxt "#32138"
+msgid "Discard your changes?"
+msgstr ""
+
+msgctxt "#32139"
+msgid "Discard"
+msgstr ""
+
+msgctxt "#32140"
+msgid "Keep editing"
+msgstr ""
+
+msgctxt "#32141"
+msgid "Your home network, link-local and multicast addresses always stay direct."
+msgstr ""
+
+msgctxt "#32142"
+msgid "%d entries"
+msgstr ""
+
+msgctxt "#32143"
+msgid "Domain names take effect with the DNS routing update."
+msgstr ""
+
+msgctxt "#32144"
+msgid "Remove"
+msgstr ""
+
+msgctxt "#32145"
+msgid "Delete the VPN namespace \"%s\"?[CR]Its VPN profile is kept."
+msgstr ""
+
+msgctxt "#32146"
+msgid "The VPN app is not installed completely.[CR][CR]Reinstall it from My OSMC > App Store."
+msgstr ""
+
+msgctxt "#32147"
+msgid "IP or network"
+msgstr ""
+
+msgctxt "#32148"
+msgid "Domain"
+msgstr ""
+
+msgctxt "#32149"
+msgid "Used by namespace"
+msgstr ""
+
+msgctxt "#32150"
+msgid "Only the listed destinations use the VPN; everything else goes direct."
+msgstr ""
+
+msgctxt "#32151"
+msgid "Everything uses the VPN except your home network and the exceptions."
+msgstr ""
+
+msgctxt "#32152"
+msgid "Everything uses the VPN except your home network."
+msgstr ""
+
+msgctxt "#32153"
+msgid "The namespace is kept but not started."
+msgstr ""
+
+msgctxt "#32154"
+msgid "%s: could not look up its address."
+msgstr ""
+
+msgctxt "#32160"
+msgid "Profiles: %d"
+msgstr ""
+
+msgctxt "#32161"
+msgid "VPN namespaces: %d"
+msgstr ""
+
+msgctxt "#32162"
+msgid "Write the profile. Asks first if it has not passed a check."
+msgstr ""

@@ -1,0 +1,93 @@
+#!/bin/sh
+set -e
+
+MODULE_ID="script.module.osmcsetting.vpn"
+TOGGLE_ID="script.osmc.vpntoggle"
+CTL="/usr/bin/osmc-addon-ctl"
+KODI_USER="osmc"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+OLD_HOOK="/usr/local/sbin/osmc-vpn-myosmc-hook"
+OLD_APT_CONF="/etc/apt/apt.conf.d/99-osmc-vpn"
+
+log() { echo "nsvpn-app-osmc: $*"; }
+systemd_running() { [ -d /run/systemd/system ]; }
+
+check_sudoers() {
+    # a broken sudoers file would lock out sudo entirely: check ours, remove it if bad
+    [ -f /etc/sudoers.d/nsvpn ] || return 0
+    chown root:root /etc/sudoers.d/nsvpn
+    chmod 0440 /etc/sudoers.d/nsvpn
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cqf /etc/sudoers.d/nsvpn; then
+        log "/etc/sudoers.d/nsvpn failed the sudoers check and was removed" >&2
+        rm -f /etc/sudoers.d/nsvpn
+    fi
+}
+
+remove_old_install() {
+    # nsvpn-system-osmc's install.sh patched My OSMC and added an apt hook that re-patched it
+    if [ -f "$OLD_APT_CONF" ] && grep -q "osmc-vpn-myosmc-hook" "$OLD_APT_CONF"; then
+        rm -f "$OLD_APT_CONF"
+        log "removed the old My OSMC apt hook"
+    fi
+    if [ -f "$OLD_HOOK" ] && grep -q "$MODULE_ID" "$OLD_HOOK"; then
+        rm -f "$OLD_HOOK"
+    fi
+    # copies installed from zip files would win over the packaged add-ons (Kodi prefers ~/.kodi)
+    home=$(getent passwd "$KODI_USER" | cut -d: -f6) || return 0
+    [ -n "$home" ] || return 0
+    for id in "$MODULE_ID" "$TOGGLE_ID"; do
+        old="$home/.kodi/addons/$id"
+        if [ -d "$old" ] && [ ! -L "$old" ]; then
+            install -d -o "$KODI_USER" -g "$(id -gn "$KODI_USER")" "$home/.kodi/temp"
+            backup="$home/.kodi/temp/$id.replaced-by-nsvpn-app-osmc.$(date +%s)"
+            mv "$old" "$backup"
+            log "moved the zip-installed $id out of Kodi's add-ons to $backup"
+        fi
+    done
+}
+
+kodi_addon() {  # kodi_addon register|update <id>
+    if [ ! -x "$CTL" ]; then
+        log "osmc-addon-ctl is missing: enable $2 in Kodi > Add-ons > My add-ons"
+        return 0
+    fi
+    # exit code 4 (queued until Kodi runs) is a normal outcome during an install
+    if [ "$1" = register ]; then
+        "$CTL" register --enable "$2" || true
+    else
+        "$CTL" update "$2" || true
+    fi
+}
+
+refresh_my_osmc() {
+    # let a running My OSMC list the VPN module now, not at the next Kodi start
+    [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ] || return 0
+    timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+}
+
+case "$1" in
+    configure)
+        install -d -m 0755 /etc/osmc-vpn
+        check_sudoers
+        remove_old_install
+
+        systemctl enable nsvpn-monitor.service >/dev/null 2>&1 || true
+        if systemd_running; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            systemctl restart nsvpn-monitor.service || true
+        fi
+
+        # module first: the toggle imports it
+        if [ -z "$2" ]; then
+            kodi_addon register "$MODULE_ID"
+            kodi_addon register "$TOGGLE_ID"
+        else
+            kodi_addon update "$MODULE_ID"   # keeps the user's on/off choice
+            kodi_addon update "$TOGGLE_ID"
+        fi
+        refresh_my_osmc
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,3 @@
+/etc/default/nsvpn-monitor
+/etc/iproute2/rt_tables.d/nsvpn.conf
+/etc/sudoers.d/nsvpn

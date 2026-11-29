@@ -297,6 +297,10 @@ class Main(object):
             # the My OSMC plugin checks the service is answering
             pass
 
+        elif response == 'refresh_modules':
+            # a package added or removed a My OSMC module (see extra_modules.py)
+            self.modules.refresh()
+
         elif response == 'exit':
             return True  # signal abort
 

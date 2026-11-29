@@ -24,6 +24,8 @@ import xbmcplugin
 from osmccommon.osmc_language import LangRetriever
 from osmccommon.osmc_logging import StandardLogger
 
+from . import extra_modules
+
 ADDON_ID = 'service.osmc.settings'
 BASE_URL = 'plugin://%s/' % ADDON_ID
 SOCKET_FILE = '/var/tmp/osmc.settings.sockfile'
@@ -139,7 +141,12 @@ class Plugin(object):
         module = next(iter(m for m in self.modules() if m['id'] == module_id), None)
         if module and module['folder']:
             # the module draws its own folder (or acts on one of its items)
-            plugin = __import__('%s.plugin' % module_id, fromlist=[''])
+            try:
+                plugin = __import__('%s.plugin' % module_id, fromlist=[''])
+            except ImportError:
+                # a module from another package is not on sys.path yet, see extra_modules.py
+                extra_modules.load()
+                plugin = __import__('%s.plugin' % module_id, fromlist=[''])
             plugin.run(self.handle, self.params)
             return
 

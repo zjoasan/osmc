@@ -1,0 +1,15 @@
+[Unit]
+Description=nsvpn: report VPN tunnel changes in Kodi (osmc-notify)
+Documentation=file:/usr/share/doc/nsvpn-app-osmc/README.md
+After=local-fs.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/nsvpn-monitor
+ExecStart=/usr/lib/nsvpn/nsvpn-monitor
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

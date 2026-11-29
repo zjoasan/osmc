@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<addon id="script.module.osmcsetting.vpn" name="VPN" version="1.2.0" provider-name="OSMC">
+    <requires>
+        <import addon="xbmc.python" version="3.0.0"/>
+        <import addon="script.module.osmccommon" version="0.1.0"/>
+    </requires>
+
+    <!-- My OSMC finds this add-on as an extra module (service.osmc.settings, extra_modules.py):
+         it puts resources/lib on sys.path and imports osmcvpn.osmc.osmc_setting.
+         The VPN on/off add-on imports osmcvpn from here too. -->
+    <extension point="xbmc.python.module" library="resources/lib/"/>
+
+    <extension point="xbmc.addon.metadata">
+        <summary lang="en_GB">OpenVPN and WireGuard profiles and VPN routing for My OSMC</summary>
+        <description lang="en_GB">My OSMC module to create, edit and remove OpenVPN and WireGuard client profiles, test them, and connect or disconnect. Routing sends chosen destinations, or everything except your home network, through a VPN in its own network namespace, with a kill switch. Installed with the VPN app from the My OSMC App Store.</description>
+        <language>en</language>
+        <platform>linux</platform>
+        <license>GPL-2.0-or-later</license>
+        <source>https://osmc.tv</source>
+        <assets>
+            <icon>resources/media/icon.png</icon>
+        </assets>
+    </extension>
+</addon>

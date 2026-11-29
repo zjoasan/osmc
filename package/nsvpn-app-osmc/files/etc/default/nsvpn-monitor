@@ -1,0 +1,6 @@
+# nsvpn-monitor: which VPN changes are shown in Kodi
+#   all       connected and disconnected too (default)
+#   problems  only connection lost, no contact, could not connect, restored
+#   none      no notifications
+# Apply with: sudo systemctl restart nsvpn-monitor
+NOTIFY=all

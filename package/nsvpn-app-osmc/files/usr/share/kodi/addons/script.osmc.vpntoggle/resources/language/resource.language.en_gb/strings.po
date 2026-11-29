@@ -1,0 +1,27 @@
+# Kodi Media Center language file
+# Addon Name: VPN on/off
+# Addon id: script.osmc.vpntoggle
+msgid ""
+msgstr ""
+"Project-Id-Version: script.osmc.vpntoggle\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en_GB\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgctxt "#32000"
+msgid "VPN on/off"
+msgstr ""
+
+msgctxt "#32001"
+msgid "General"
+msgstr ""
+
+msgctxt "#32002"
+msgid "Ask which VPN to connect, instead of the one used last"
+msgstr ""
+
+msgctxt "#32003"
+msgid "VPN notifications: set in /etc/default/nsvpn-monitor"
+msgstr ""

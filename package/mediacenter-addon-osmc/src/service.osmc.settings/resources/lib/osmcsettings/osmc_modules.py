@@ -9,6 +9,9 @@
 
     Finds the installed My OSMC modules, publishes them to the Home window
     for the My OSMC plugin folder and the skin's widgets, and launches them.
+
+    The built-in modules are listed in KNOWN_MODULES_ORDER; modules that other
+    packages install come after them, see extra_modules.py.
 """
 
 import os
@@ -23,6 +26,8 @@ import xbmcgui
 from osmccommon.osmc_language import LangRetriever
 from osmccommon.osmc_logging import StandardLogger
 from osmccommon.osmc_logging import clog
+
+from . import extra_modules
 
 ADDON_ID = 'service.osmc.settings'
 
@@ -44,6 +49,9 @@ PROPERTY_PREFIX = 'MyOSMC.Module'
 # seconds between calls to the modules' folder watchers
 WATCH_INTERVAL = 2.5
 
+# extra modules are ordered after the built-in ones
+EXTRA_MODULES_ORDER = 1000
+
 
 class ModuleRegistry(object):
 
@@ -54,10 +62,10 @@ class ModuleRegistry(object):
         self.script_path = self.addon.getAddonInfo('path')
 
         self._hardware_prefix = ''
-        self.module_tally = 1000
 
         self.live_modules = []
         self.watchers = []
+        self.reload_watchers = True
         self.refresh()
 
         # folder modules may keep their folder current while it shows: <module>.watcher.Watcher
@@ -76,12 +84,17 @@ class ModuleRegistry(object):
 
     @clog(log)
     def refresh(self):
-        """ Finds the live modules and publishes them to the Home window """
-        ordered_live_modules = self.retrieve_modules()
+        """ Finds the live modules and publishes them to the Home window.
+            Modules that are live already are kept as they are, new ones are imported,
+            and ones that are gone (a package removed them) are dropped.
+        """
+        live = dict((module['id'], module) for module in self.live_modules)
+        ordered_live_modules = self.retrieve_modules(live)
         ordered_live_modules.sort(key=lambda x: x[0])
         self.live_modules = [x[1] for x in ordered_live_modules]
 
         self.publish()
+        self.reload_watchers = True
 
     def load_watchers(self):
         watchers = []
@@ -92,14 +105,22 @@ class ModuleRegistry(object):
                 watcher_module = __import__('%s.watcher' % module['id'], fromlist=[''])
             except ImportError:
                 continue
+            except Exception:
+                # extra modules come from other packages: one that fails must not stop the others
+                log('The %s watcher failed to load' % module['id'])
+                log(traceback.format_exc())
+                continue
             log('Watching the %s folder' % module['id'])
             watchers.append(watcher_module.Watcher())
         return watchers
 
     def _watch(self):
         monitor = xbmc.Monitor()
-        self.watchers = self.load_watchers()
-        while self.watchers and not monitor.waitForAbort(WATCH_INTERVAL):
+        while not monitor.waitForAbort(WATCH_INTERVAL):
+            if self.reload_watchers:
+                # after a refresh: a module added or removed may bring or take a watcher
+                self.reload_watchers = False
+                self.watchers = self.load_watchers()
             for watcher in self.watchers:
                 try:
                     watcher.poll()
@@ -188,21 +209,35 @@ class ModuleRegistry(object):
         return True
 
     @clog(log)
-    def retrieve_modules(self):
+    def retrieve_modules(self, live=None):
         """
-            Imports each known module that is installed and returns a list of tuples:
-            (order, {id, class_instance, module_instance})
+            Imports each known module and each extra module that is installed, and returns a
+            list of tuples: (order, {id, class_instance, module_instance})
+            Modules in live (id: module) are live already and are not imported again.
         """
-        self.module_tally = 1000
+        live = live or {}
+        extras = extra_modules.load(exclude=KNOWN_MODULES_ORDER)
 
-        return [x for x in [self.inspect_module(module_name)
-                            for module_name in KNOWN_MODULES_ORDER.keys()] if x[1]]
+        modules = []
+        for module_name in list(KNOWN_MODULES_ORDER.keys()) + extras:
+            module = live.get(module_name) or self.inspect_module(module_name)
+            if not module:
+                continue
+
+            if module_name in KNOWN_MODULES_ORDER:
+                order = KNOWN_MODULES_ORDER[module_name]
+            else:
+                order = EXTRA_MODULES_ORDER + extras.index(module_name)
+            modules.append((order, module))
+
+        return modules
 
     def inspect_module(self, module_name):
+        """ Imports a module, returns {id, class_instance, module_instance} or None """
         log('Inspecting OSMC Setting module __ %s __' % module_name)
         try:
             if module_name == 'osmcpi' and not self.hardware_prefix.startswith('rbp'):
-                return -1, None
+                return None
 
             module_instance = __import__('%s.osmc.osmc_setting' % module_name, fromlist=[''])
             class_instance = module_instance.OSMCSettingClass()
@@ -213,21 +248,16 @@ class ModuleRegistry(object):
             log(exc_type)
             log(exc_value)
             log(traceback.format_exc())
-            return -1, None
+            return None
 
         if not (class_instance.unfocused_icon and class_instance.focused_icon and
                 class_instance.unfocused_widget and class_instance.focused_widget):
-            return -1, None
+            log('OSMC Setting module __ %s __ has no icons, ignored' % module_name)
+            return None
 
         log('OSMC Setting module __ %s __ found and imported' % module_name)
 
-        if module_name in KNOWN_MODULES_ORDER:
-            order = KNOWN_MODULES_ORDER[module_name]
-        else:
-            order = self.module_tally
-            self.module_tally += 1
-
-        return order, {
+        return {
             'id': module_name,
             'class_instance': class_instance,
             'module_instance': module_instance

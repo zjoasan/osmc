@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<settings>
+    <!-- 32001: General -->
+    <category label="32001">
+        <!-- 32002: Ask which VPN to connect, instead of the one used last -->
+        <setting id="ask" type="bool" label="32002" default="false"/>
+        <!-- 32003: Notifications come from My OSMC; choose which in /etc/default/nsvpn-monitor -->
+        <setting type="lsep" label="32003"/>
+    </category>
+</settings>
