@@ -1,0 +1,6 @@
+# Mounts and Shares (mounts-and-shares-app-osmc)
+#
+# NOTIFY: tell Kodi when a network mount fails, e.g. because the server is off
+#   failures  one notification per failed mount, at most once an hour (default)
+#   none      no notifications
+NOTIFY=failures

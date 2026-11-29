@@ -5,9 +5,10 @@
         <import addon="script.module.osmccommon" version="0.1.0"/>
         <import addon="script.module.osmcsetting.networking" version="0.1.0"/>
     </requires>
-    <extension point="xbmc.python.script" library="resources/lib/default.py">
-        <provides></provides>
-    </extension>
+    <!-- Run by My OSMC only: RunScript(script.osmc.setup) on first run, RunScript(script.osmc.setup,test)
+         for "Test walk through". A library, because Kodi lists a script with an empty <provides>
+         in Programs, where it looked like My OSMC and started the walkthrough. -->
+    <extension point="xbmc.python.library" library="resources/lib/default.py"/>
     <extension point="xbmc.addon.metadata">
         <summary lang="en_GB">OSMC's first-run setup</summary>
         <description lang="en_GB">Sets up a new OSMC device: remote, language and region, network, timezone, device name, SSH, newsletter, warranty and license.</description>

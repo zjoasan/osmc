@@ -23,8 +23,15 @@
 
     The add-on's package postinst can send 'refresh_modules' to the settings service
     (call_osmc_parent.py refresh_modules) so the module shows without a restart.
+
+    Packages are installed and upgraded while Kodi runs (the App Store), and both the settings
+    service and the My OSMC plugin (reuselanguageinvoker) keep what they imported. So a package
+    imported from another folder than the add-on's current one (a copy installed from a zip,
+    replaced by the packaged add-on) or whose files were replaced since (an upgrade) is
+    forgotten and imported again: see refresh_imported() and import_fresh().
 """
 
+import importlib
 import json
 import os
 import sys
@@ -38,6 +45,11 @@ ADDON_ID = 'service.osmc.settings'
 ID_PREFIX = 'script.module.osmcsetting.'
 
 log = StandardLogger(ADDON_ID, os.path.basename(__file__)).log
+
+# this interpreter's view: {package: library folder} from the last load(), and
+# {package: signature of its files when it was imported}
+_found = {}
+_imported = {}
 
 
 def enabled_module_addons():
@@ -98,9 +110,82 @@ def find(exclude=()):
 def load(exclude=()):
     """ Puts the extra modules on sys.path, returns their package names in a stable order """
     found = find(exclude)
+    _found.clear()
+    _found.update(found)
+    for package, library in found.items():
+        # a folder that still holds an older copy of the package (Kodi loads the add-on from
+        # library now) must not shadow it
+        for entry in list(sys.path):
+            if os.path.normpath(entry) != library and \
+                    os.path.isfile(os.path.join(entry, package, 'osmc', 'osmc_setting.py')):
+                log('Dropping %s from sys.path: %s is loaded from %s now' % (entry, package, library))
+                sys.path.remove(entry)
     for library in sorted(set(found.values())):
         if library not in sys.path:
             sys.path.append(library)  # appended: never shadows a built-in module
     if found:
         log('Extra My OSMC modules: %s' % ', '.join(sorted(found)))
     return sorted(found)
+
+
+def signature(folder):
+    """ What changes when a package's files are replaced: dpkg writes every file anew """
+    entries = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+        for name in sorted(files):
+            if not name.endswith('.py'):
+                continue
+            path = os.path.join(root, name)
+            try:
+                stat = os.stat(path)
+            except OSError:
+                continue
+            entries.append((os.path.relpath(path, folder), stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return tuple(entries)
+
+
+def remember(package):
+    """ Notes the files an extra package was just imported from """
+    library = _found.get(package)
+    if library:
+        _imported[package] = signature(os.path.join(library, package))
+
+
+def forget(package):
+    """ Drops a package and its modules from this interpreter: the next import reads the
+        files that are installed now """
+    for name in [name for name in sys.modules if name == package or name.startswith(package + '.')]:
+        del sys.modules[name]
+    _imported.pop(package, None)
+    importlib.invalidate_caches()
+
+
+def refresh_imported(packages=None):
+    """ Forgets the extra packages (of the last load(), or the ones named) that this interpreter
+        imported from another folder than Kodi's add-on folder now, or whose files changed since.
+        Returns the packages forgotten. """
+    stale = []
+    for package in (packages if packages is not None else list(_found)):
+        library = _found.get(package)
+        module = sys.modules.get(package)
+        if not library or module is None:
+            continue
+        folder = os.path.join(library, package)
+        paths = [os.path.normpath(path) for path in getattr(module, '__path__', [])]
+        known = _imported.get(package)
+        if folder not in paths or (known is not None and known != signature(folder)):
+            log('%s changed on disk, importing it again' % package)
+            forget(package)
+            stale.append(package)
+    return stale
+
+
+def import_fresh(name, package):
+    """ Imports name (e.g. osmcvpn.plugin) from an extra module's package as installed now """
+    load()
+    refresh_imported([package])
+    module = __import__(name, fromlist=[''])
+    if package not in _imported:
+        remember(package)
+    return module

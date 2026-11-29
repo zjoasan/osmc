@@ -213,16 +213,22 @@ class ModuleRegistry(object):
         """
             Imports each known module and each extra module that is installed, and returns a
             list of tuples: (order, {id, class_instance, module_instance})
-            Modules in live (id: module) are live already and are not imported again.
+            Modules in live (id: module) are live already and are not imported again, unless
+            their package was replaced or upgraded since (see extra_modules.refresh_imported).
         """
         live = live or {}
         extras = extra_modules.load(exclude=KNOWN_MODULES_ORDER)
+        # a package replaced or upgraded while Kodi runs: its live module is old code
+        stale = extra_modules.refresh_imported(extras)
 
         modules = []
         for module_name in list(KNOWN_MODULES_ORDER.keys()) + extras:
-            module = live.get(module_name) or self.inspect_module(module_name)
+            kept = live.get(module_name) if module_name not in stale else None
+            module = kept or self.inspect_module(module_name)
             if not module:
                 continue
+            if module_name in extras and not kept:
+                extra_modules.remember(module_name)  # the files it was imported from just now
 
             if module_name in KNOWN_MODULES_ORDER:
                 order = KNOWN_MODULES_ORDER[module_name]

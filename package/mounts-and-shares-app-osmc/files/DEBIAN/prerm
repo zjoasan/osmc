@@ -1,0 +1,22 @@
+#!/bin/sh
+set -e
+
+MODULE_ID="script.module.osmcsetting.remotestorage"
+CTL="/usr/bin/osmc-addon-ctl"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+
+case "$1" in
+    remove|deconfigure)
+        # the mounts and shares themselves stay: they do not need this package to work
+        if [ -x "$CTL" ]; then
+            "$CTL" disable "$MODULE_ID" || true
+        fi
+        # My OSMC drops the Mounts and Shares icon
+        if [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ]; then
+            timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0

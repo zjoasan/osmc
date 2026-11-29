@@ -1,0 +1,99 @@
+#!/bin/sh
+set -e
+
+MODULE_ID="script.module.osmcsetting.remotestorage"
+CTL="/usr/bin/osmc-addon-ctl"
+HELPER="/usr/lib/mounts-and-shares/remotestorage-helper"
+SUDOERS="/etc/sudoers.d/mounts-and-shares"
+KODI_USER="osmc"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+MY_OSMC_XML="/usr/share/kodi/addons/service.osmc.settings/addon.xml"
+OLD_HOOK="/usr/local/sbin/osmc-remotestorage-myosmc-hook"
+OLD_APT_CONF="/etc/apt/apt.conf.d/99-osmc-remotestorage"
+
+log() { echo "mounts-and-shares-app-osmc: $*"; }
+systemd_running() { [ -d /run/systemd/system ]; }
+
+check_sudoers() {
+    # a broken sudoers file would lock out sudo entirely: check ours, remove it if bad
+    [ -f "$SUDOERS" ] || return 0
+    chown root:root "$SUDOERS"
+    chmod 0440 "$SUDOERS"
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cqf "$SUDOERS"; then
+        log "$SUDOERS failed the sudoers check and was removed" >&2
+        rm -f "$SUDOERS"
+    fi
+}
+
+remove_old_install() {
+    # the zip version's tools/install.sh patched My OSMC and added an apt hook that re-patched it
+    if [ -f "$OLD_APT_CONF" ] && grep -q "osmc-remotestorage-myosmc-hook" "$OLD_APT_CONF"; then
+        rm -f "$OLD_APT_CONF"
+        log "removed the old My OSMC apt hook"
+    fi
+    if [ -f "$OLD_HOOK" ] && grep -q "$MODULE_ID" "$OLD_HOOK"; then
+        rm -f "$OLD_HOOK"
+    fi
+    if [ -f "$MY_OSMC_XML" ] && grep -q "<import addon=\"$MODULE_ID\"" "$MY_OSMC_XML"; then
+        sed -i "/<import addon=\"$MODULE_ID\"/d" "$MY_OSMC_XML"
+        log "removed the old Mounts and Shares import from My OSMC's addon.xml"
+    fi
+    # a copy installed from a zip would win over the packaged add-on (Kodi prefers ~/.kodi)
+    home=$(getent passwd "$KODI_USER" | cut -d: -f6) || return 0
+    [ -n "$home" ] || return 0
+    old="$home/.kodi/addons/$MODULE_ID"
+    if [ -d "$old" ] && [ ! -L "$old" ]; then
+        install -d -o "$KODI_USER" -g "$(id -gn "$KODI_USER")" "$home/.kodi/temp"
+        backup="$home/.kodi/temp/$MODULE_ID.replaced-by-mounts-and-shares-app-osmc.$(date +%s)"
+        mv "$old" "$backup"
+        log "moved the zip-installed $MODULE_ID out of Kodi's add-ons to $backup"
+    fi
+}
+
+update_units() {
+    # mounts made by an earlier version get this version's units (e.g. failure reports);
+    # mounts in use stay mounted
+    if ! "$HELPER" migrate </dev/null >/dev/null 2>&1; then
+        log "could not update the units of existing mounts; edit and store them in My OSMC" >&2
+    fi
+}
+
+kodi_addon() {  # kodi_addon register|update <id>
+    if [ ! -x "$CTL" ]; then
+        log "osmc-addon-ctl is missing: enable $2 in Kodi > Add-ons > My add-ons"
+        return 0
+    fi
+    # exit code 4 (queued until Kodi runs) is a normal outcome during an install
+    if [ "$1" = register ]; then
+        "$CTL" register --enable "$2" || true
+    else
+        "$CTL" update "$2" || true
+    fi
+}
+
+refresh_my_osmc() {
+    # let a running My OSMC list Mounts and Shares now, not at the next Kodi start
+    [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ] || return 0
+    timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+}
+
+case "$1" in
+    configure)
+        check_sudoers
+        remove_old_install
+        if systemd_running; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        update_units
+
+        if [ -z "$2" ]; then
+            kodi_addon register "$MODULE_ID"
+        else
+            kodi_addon update "$MODULE_ID"   # keeps the user's on/off choice
+        fi
+        refresh_my_osmc
+        ;;
+esac
+
+exit 0

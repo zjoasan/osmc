@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+MODULE_ID="script.module.osmcsetting.remotestorage"
+CTL="/usr/bin/osmc-addon-ctl"
+
+case "$1" in
+    remove|purge)
+        # the files are gone now, so Kodi forgets the add-on on its rescan
+        if [ -x "$CTL" ]; then
+            "$CTL" remove "$MODULE_ID" || true
+        fi
+        rm -rf /run/remotestorage
+        ;;
+esac
+
+# Mounts and shares made with the module are left in place, also on purge: they keep working
+# without this package. Their files start with "# Managed by script.module.osmcsetting.remotestorage":
+# /etc/systemd/system/*.mount and *.automount, /etc/samba/smb-remotestorage.conf and
+# /etc/exports.d/remotestorage.exports; SMB passwords are in /etc/remotestorage.
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+exit 0

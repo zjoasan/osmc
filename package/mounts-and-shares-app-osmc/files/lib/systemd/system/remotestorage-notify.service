@@ -1,0 +1,10 @@
+# Started by the mount units of My OSMC > Mounts and Shares when one fails (OnFailure=):
+# queues a notification for Kodi with osmc-notify. See /etc/default/mounts-and-shares.
+[Unit]
+Description=Mounts and Shares: report failed network mounts in Kodi
+Documentation=file:/usr/share/doc/mounts-and-shares-app-osmc/README.md
+
+[Service]
+Type=oneshot
+StandardInput=null
+ExecStart=/usr/lib/mounts-and-shares/remotestorage-helper notify_failures

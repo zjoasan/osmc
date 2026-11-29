@@ -11,12 +11,14 @@
         <import addon="script.module.osmcsetting.services" version="0.1.0"/>
         <import addon="script.module.osmcsetting.updates" version="0.1.0"/>
     </requires>
-    <extension point="xbmc.python.script" library="resources/lib/script.py">
-        <provides>executable</provides>
-    </extension>
+    <!-- My OSMC in Programs: the plugin folder. Kodi lists every executable plugin and every
+         executable script, so a second executable extension would show My OSMC twice. -->
     <extension point="xbmc.python.pluginsource" library="resources/lib/script.py">
         <provides>executable</provides>
     </extension>
+    <!-- RunScript(service.osmc.settings) for skins and keymaps: a library runs with RunScript
+         but is never listed in Programs -->
+    <extension point="xbmc.python.library" library="resources/lib/script.py"/>
     <extension point="xbmc.service" library="resources/lib/service.py"/>
     <extension point="xbmc.addon.metadata">
         <description lang="en_GB">My OSMC</description>

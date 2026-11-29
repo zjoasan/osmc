@@ -25,6 +25,7 @@ from osmccommon.osmc_language import LangRetriever
 from osmccommon.osmc_logging import StandardLogger
 
 from . import extra_modules
+from .osmc_modules import KNOWN_MODULES_ORDER
 
 ADDON_ID = 'service.osmc.settings'
 BASE_URL = 'plugin://%s/' % ADDON_ID
@@ -141,12 +142,12 @@ class Plugin(object):
         module = next(iter(m for m in self.modules() if m['id'] == module_id), None)
         if module and module['folder']:
             # the module draws its own folder (or acts on one of its items)
-            try:
+            if module_id in KNOWN_MODULES_ORDER:
                 plugin = __import__('%s.plugin' % module_id, fromlist=[''])
-            except ImportError:
-                # a module from another package is not on sys.path yet, see extra_modules.py
-                extra_modules.load()
-                plugin = __import__('%s.plugin' % module_id, fromlist=[''])
+            else:
+                # a module from another package: put on sys.path, and imported again when the
+                # package was replaced or upgraded since this interpreter last imported it
+                plugin = extra_modules.import_fresh('%s.plugin' % module_id, module_id)
             plugin.run(self.handle, self.params)
             return
 
