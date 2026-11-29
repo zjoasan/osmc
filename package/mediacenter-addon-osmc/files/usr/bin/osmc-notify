@@ -80,9 +80,10 @@ def main():
 def _ensure_spool():
     created = False
     try:
-        os.mkdir(SPOOL_DIR, 0o2775)
+        os.makedirs(SPOOL_DIR, mode=0o2775)
     except FileExistsError:
-        pass
+        if not os.path.isdir(SPOOL_DIR):
+            raise
     else:
         created = True
 
