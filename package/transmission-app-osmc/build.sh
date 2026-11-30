@@ -13,18 +13,18 @@ GROUP_FILE="files/usr/lib/osmc-actiond/groups.d/transmission.json"
 
 check_app_files()
 {
-	# the app's Kodi add-on and its osmc-actiond group: nothing broken gets packaged
-	command -v python3 >/dev/null || { echo "python3 missing: app files not checked"; return 0; }
-	python3 - "$GROUP_MODULE" $(find "$ADDON" -name '*.py') <<'PY' || return 1
+        # the app's Kodi add-on and its osmc-actiond group: nothing broken gets packaged
+        command -v /usr/bin/python3 >/dev/null || { echo "python3 missing: app files not checked"; return 0; }
+        /usr/bin/python3 - "$GROUP_MODULE" $(find "$ADDON" -name '*.py') <<'PY' || return 1
 import ast, sys
 for path in sys.argv[1:]:
     with open(path, encoding='utf-8') as handle:
         ast.parse(handle.read(), path)
 PY
-	python3 -c 'import sys, xml.dom.minidom; [xml.dom.minidom.parse(f) for f in sys.argv[1:]]' \
-		$(find "$ADDON" -name '*.xml') || return 1
-	python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$GROUP_FILE" || return 1
-	python3 -B tests/test_transmission.py >/dev/null 2>&1 || { python3 -B tests/test_transmission.py; return 1; }
+        /usr/bin/python3 -c 'import sys, xml.dom.minidom; [xml.dom.minidom.parse(f) for f in sys.argv[1:]]' \
+                $(find "$ADDON" -name '*.xml') || return 1
+        /usr/bin/python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$GROUP_FILE" || return 1
+        /usr/bin/python3 -B tests/test_transmission.py >/dev/null 2>&1 || { /usr/bin/python3 -B tests/test_transmission.py; return 1; }
 }
 
 package_from_copy()
@@ -46,9 +46,20 @@ package_from_copy()
 	return $result
 }
 
-check_app_files || { echo -e "The Transmission add-on or its osmc-actiond group failed its checks"; exit 1; }
 pull_source "https://github.com/transmission/transmission-releases/raw/master/transmission-${VERSION}.tar.xz" "$(pwd)/src"
 if [ $? != 0 ]; then echo -e "Error downloading" && exit 1; fi
+# Until Trixie: the fixed toolchains (11.0.0-6) are only in OSMC's bullseye-devel.
+# Pinned so only *-toolchain-osmc comes from devel; nothing else on the device is upgraded from it.
+ischroot
+if [ $? -eq 1 ] && [ ! -f /etc/apt/sources.list.d/osmc-bullseye-devel.list ]
+then
+	echo -e "Adding OSMC bullseye-devel to apt (toolchains only)"
+	echo "deb https://apt.osmc.tv bullseye-devel main" > /etc/apt/sources.list.d/osmc-bullseye-devel.list
+	printf '%s\n' \
+		'Package: *' 'Pin: release n=bullseye-devel' 'Pin-Priority: 50' '' \
+		'Package: *-toolchain-osmc' 'Pin: release n=bullseye-devel' 'Pin-Priority: 990' \
+		> /etc/apt/preferences.d/osmc-bullseye-devel
+fi
 # Build in native environment
 build_in_env "${1}" $(pwd) "transmission-app-osmc"
 build_return=$?
@@ -59,6 +70,8 @@ then
 	sed '/Package/d' -i files/DEBIAN/control
 	rm -f files/etc/osmc/apps.d/*transmission-app-osmc
 	update_sources
+	handle_dep "python3"
+	check_app_files || exit 1
 	handle_dep "autoconf"
 	handle_dep "libtool"
 	handle_dep "pkg-config"
@@ -82,6 +95,7 @@ then
     make install DESTDIR=${out}
 	if [ $? != 0 ]; then echo "Error occured during build" && exit 1; fi
 	strip_files "${out}"
+	strip -s "${out}"/usr/bin/*
 	popd
 	fix_arch_ctl "files/DEBIAN/control"
 	publish_applications_targeted "$(pwd)" "$1" "transmission-app-osmc"
