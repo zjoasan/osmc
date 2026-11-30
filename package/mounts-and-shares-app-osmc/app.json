@@ -6,8 +6,8 @@
             "shortdesc": "Mount NAS shares, and share folders over SMB and NFS, from My OSMC",
             "longdesc": "Adds Mounts and Shares to My OSMC: mount SMB and NFS shares from a NAS or computer as folders on this device, and share folders on this device over Samba or NFS. Mounts connect when they are first used, so a server that is off never holds up the start. Every mount and share can be checked before it is stored, and Kodi tells you when a mount fails. Samba shares need the Samba (SMB) Server app.",
             "maintained-by": "OSMC",
-            "version": "2.0.2",
-            "lastupdated": "2026-11-29",
+            "version": "2.1.0",
+            "lastupdated": "2026-11-30",
             "iconurl": "NA",
             "iconhash": "NA"
         }

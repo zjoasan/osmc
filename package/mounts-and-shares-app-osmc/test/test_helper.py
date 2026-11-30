@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """
     Tests for the root helper. They need neither root nor Kodi: all paths are redirected
-    to a temp dir and system commands are faked. build.sh runs them before packaging.
+    to a temp dir and system commands are faked. build.sh runs them before packaging; how
+    osmc-actiond and My OSMC use the helper is tested in test_mounts_and_shares.py.
 
-        python3 tests/test_helper.py        (or)        python3 -m pytest tests/
+        python3 test/test_helper.py        (or)        python3 -m pytest test/
 """
 
 import importlib.machinery
@@ -348,6 +349,47 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(h.migrate({})['changed'], [])
         self.assertFalse(self.fake.ran('systemctl', 'daemon-reload'))
 
+    @mock.patch('shutil.which', lambda name: '/sbin/' + name)
+    def test_a_check_stopped_while_mounting_still_unmounts(self):
+        mounted = set()
+
+        def mount_then_stop(cmd, timeout=30, stdin=None):
+            self.fake.calls.append(cmd)
+            if cmd[0] == 'mount':
+                mounted.add(cmd[4])  # mount -t <type> <what> <where> -o <options>
+                raise h.Stopped()  # SIGTERM arrives while mount runs; the kernel has mounted it
+            if cmd[0] == 'umount':
+                mounted.discard(cmd[-1])
+            return 0, '', ''
+
+        h.run = mount_then_stop
+        payload = {'kind': 'mount', 'item': {'proto': 'cifs', 'name': 'movies', 'server': 'nas', 'remote': 'Movies',
+                                             'local': self._local('movies'), 'username': 'kodi', 'password': 'x'}}
+        with mock.patch('os.path.ismount', lambda path: path in mounted):
+            with self.assertRaises(h.Stopped):
+                h.check_mount(payload)
+        self.assertEqual(mounted, set())
+        self.assertEqual([n for n in os.listdir(h.PATHS['run_dir']) if n.startswith('remotestorage-')], [])
+
+    def test_progress_only_for_osmc_actiond(self):
+        saved = sys.stderr
+        try:
+            sys.stderr = io.StringIO()
+            with mock.patch.dict(os.environ, {'OSMC_ACTIOND_JOB': ''}):
+                h.progress(50, 'Mounting')
+            self.assertEqual(sys.stderr.getvalue(), '')
+            with mock.patch.dict(os.environ, {'OSMC_ACTIOND_JOB': 'a1b2c3d4e5f6'}):
+                h.progress(50, 'Mounting //nas/Movies')
+            self.assertEqual(sys.stderr.getvalue(), '@progress 50 Mounting //nas/Movies\n')
+        finally:
+            sys.stderr = saved
+
+    def test_owner_is_kodis_user_whoever_runs_the_helper(self):
+        entry = mock.Mock(pw_name='osmc', pw_uid=1000, pw_gid=1000)
+        with mock.patch.dict(os.environ, {'SUDO_USER': 'someone'}), \
+                mock.patch('pwd.getpwnam', lambda name: entry if name == 'osmc' else None):
+            self.assertEqual(h.owner(), ('osmc', 1000, 1000))
+
     # -------------------------------------------------- failure reports
 
     def test_notify_failures(self):
@@ -509,6 +551,30 @@ class HelperTests(unittest.TestCase):
         finally:
             sys.stdin, sys.stdout = saved_stdin, saved_stdout
         return rc, reply
+
+    def test_main_reports_a_stop_as_cancelled_and_cleans_up(self):
+        # osmc-actiond stops an action with SIGTERM (timeout, Cancel): the handler unwinds
+        def stopped(payload):
+            h.stop(15, None)
+
+        with mock.patch('os.geteuid', lambda: 0), mock.patch.dict(h.ACTIONS, {'version': stopped}):
+            rc, reply = self._main('version')
+        self.assertEqual((rc, reply['ok'], reply['code']), (1, False, 'cancelled'))
+
+    def test_internal_errors_leave_a_trace_on_stderr(self):
+        def broken(payload):
+            raise KeyError('boom')
+
+        saved = sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            with mock.patch('os.geteuid', lambda: 0), mock.patch.dict(h.ACTIONS, {'version': broken}):
+                rc, reply = self._main('version')
+            trace = sys.stderr.getvalue()
+        finally:
+            sys.stderr = saved
+        self.assertIn('Internal error', reply['error'])
+        self.assertIn('KeyError', trace)  # osmc-actiond keeps stderr: osmc-action logs
 
     def test_main_requires_root(self):
         with mock.patch('os.geteuid', lambda: 1000):

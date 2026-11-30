@@ -1,6 +1,11 @@
 # (c) 2014-2026 OSMC
 #
-# mounts-and-shares-app-osmc: My OSMC > Mounts and Shares. Architecture all.
+# mounts-and-shares-app-osmc: My OSMC > Mounts and Shares, on the app.osmc core.
+# Architecture all. The package folder:
+#   files/   everything that goes into the .deb (the Kodi add-on included)
+#   test/    tests, run here before anything is packaged
+#   doc/     Markdown docs; doc/README.md is installed as /usr/share/doc/<package>/README.md
+#   deb/     what this script builds: the .deb and the App Store entries
 
 #!/bin/bash
 
@@ -12,6 +17,8 @@ PKG="mounts-and-shares-app-osmc"
 DEVICES="rbp4 vero5"  # App Store entries only; the package itself installs on any device
 ADDON="files/usr/share/kodi/addons/script.module.osmcsetting.remotestorage"
 HELPER="files/usr/lib/mounts-and-shares/remotestorage-helper"
+GROUP_FILE="files/usr/lib/osmc-actiond/groups.d/remotestorage.json"
+OUT="deb"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root (make), the package needs root-owned files" >&2; exit 1; }
 
@@ -38,11 +45,13 @@ for path in sys.argv[1:]:
 PY
 python3 -c 'import sys, xml.dom.minidom; [xml.dom.minidom.parse(f) for f in sys.argv[1:]]' \
 	$(find "$ADDON" -name '*.xml')
-for script in files/DEBIAN/postinst files/DEBIAN/prerm files/DEBIAN/postrm; do
+python3 -c 'import json, sys; [json.load(open(f)) for f in sys.argv[1:]]' "$GROUP_FILE" app.json
+for script in files/DEBIAN/preinst files/DEBIAN/postinst files/DEBIAN/prerm files/DEBIAN/postrm; do
 	sh -n "$script"
 done
-if command -v visudo >/dev/null; then visudo -cqf files/etc/sudoers.d/mounts-and-shares; fi
-python3 -B tests/test_helper.py >/dev/null 2>&1 || { python3 -B tests/test_helper.py; exit 1; }
+for test in test/test_helper.py test/test_mounts_and_shares.py; do
+	python3 -B "$test" >/dev/null 2>&1 || { python3 -B "$test"; exit 1; }
+done
 
 # build from a copy: root-owned, with the modes the device needs; the source tree stays as it is
 STAGE=$(mktemp -d)
@@ -52,18 +61,19 @@ cp -a files "$ROOT"
 find "$ROOT" -name __pycache__ -prune -exec rm -rf {} +
 find "$ROOT" -type d -exec chmod 0755 {} +
 find "$ROOT" -type f -exec chmod 0644 {} +
-chmod 0755 "$ROOT"/DEBIAN/postinst "$ROOT"/DEBIAN/prerm "$ROOT"/DEBIAN/postrm \
+chmod 0755 "$ROOT"/DEBIAN/preinst "$ROOT"/DEBIAN/postinst "$ROOT"/DEBIAN/prerm "$ROOT"/DEBIAN/postrm \
 	"$ROOT/usr/lib/mounts-and-shares/remotestorage-helper"
-chmod 0440 "$ROOT/etc/sudoers.d/mounts-and-shares"
 install -d -m 0755 "$ROOT/usr/share/doc/$PKG"
-install -m 0644 README.md "$ROOT/usr/share/doc/$PKG/README.md"
+install -m 0644 doc/README.md "$ROOT/usr/share/doc/$PKG/README.md"
 chown -R root:root "$ROOT"
 ( cd "$ROOT" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\./||' | sort \
 	| xargs -r md5sum > DEBIAN/md5sums )
-dpkg_build "$ROOT" "$PKG.deb"
 
-# the App Store entries
+# deb/ holds this build only: the .deb and the App Store entries
+install -d -m 0755 "$OUT"
+rm -f "$OUT"/*.deb "$OUT"/*-"$PKG".json
+dpkg_build "$ROOT" "$OUT/${PKG}_${VERSION}_all.deb"
 for device in $DEVICES; do
 	echo -e "Publishing application for platform ${device}"
-	cp app.json "${device}-${PKG}.json"
+	cp app.json "$OUT/${device}-${PKG}.json"
 done

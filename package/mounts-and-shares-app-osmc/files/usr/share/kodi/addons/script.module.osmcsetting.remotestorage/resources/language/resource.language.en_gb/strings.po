@@ -46,18 +46,6 @@ msgctxt "#32008"
 msgid "Share a folder on this device over Samba or NFS, so other devices can open it."
 msgstr ""
 
-msgctxt "#32009"
-msgid "Check"
-msgstr ""
-
-msgctxt "#32010"
-msgid "Store"
-msgstr ""
-
-msgctxt "#32011"
-msgid "Cancel"
-msgstr ""
-
 msgctxt "#32012"
 msgid "New mount"
 msgstr ""
@@ -182,32 +170,12 @@ msgctxt "#32042"
 msgid "Samba (SMB)"
 msgstr ""
 
-msgctxt "#32043"
-msgid "Yes"
-msgstr ""
-
-msgctxt "#32044"
-msgid "No"
-msgstr ""
-
 msgctxt "#32045"
 msgid "Automatic"
 msgstr ""
 
-msgctxt "#32046"
-msgid "(not set)"
-msgstr ""
-
-msgctxt "#32047"
-msgid "(unchanged)"
-msgstr ""
-
 msgctxt "#32048"
 msgid "(guest)"
-msgstr ""
-
-msgctxt "#32049"
-msgid "(required)"
 msgstr ""
 
 msgctxt "#32050"
@@ -290,40 +258,12 @@ msgctxt "#32069"
 msgid "Samba for Windows, macOS, phones and Kodi. NFS for Linux and Kodi."
 msgstr ""
 
-msgctxt "#32070"
-msgid "Browse…"
-msgstr ""
-
-msgctxt "#32071"
-msgid "Type manually…"
-msgstr ""
-
 msgctxt "#32072"
 msgid "Browse server…"
 msgstr ""
 
-msgctxt "#32073"
-msgid "Not checked yet."
-msgstr ""
-
 msgctxt "#32074"
 msgid "%d shared"
-msgstr ""
-
-msgctxt "#32075"
-msgid "Check passed"
-msgstr ""
-
-msgctxt "#32076"
-msgid "Check failed"
-msgstr ""
-
-msgctxt "#32077"
-msgid "These settings have not passed a check. Store them anyway?"
-msgstr ""
-
-msgctxt "#32078"
-msgid "Stored"
 msgstr ""
 
 msgctxt "#32079"
@@ -336,14 +276,6 @@ msgstr ""
 
 msgctxt "#32081"
 msgid "Deleted"
-msgstr ""
-
-msgctxt "#32082"
-msgid "Please fill in: %s"
-msgstr ""
-
-msgctxt "#32083"
-msgid "Error"
 msgstr ""
 
 msgctxt "#32085"
@@ -390,20 +322,12 @@ msgctxt "#32095"
 msgid "Nothing found on the server, please type it."
 msgstr ""
 
-msgctxt "#32096"
-msgid "Discard your changes?"
-msgstr ""
-
 msgctxt "#32097"
 msgid "Are you really sure?[CR][CR]\"%s\" will no longer be shared and its settings removed. The folder and its files are not touched. This cannot be undone."
 msgstr ""
 
 msgctxt "#32098"
 msgid "read-only"
-msgstr ""
-
-msgctxt "#32099"
-msgid "Saves the settings and applies them."
 msgstr ""
 
 msgctxt "#32101"
@@ -426,18 +350,14 @@ msgctxt "#32105"
 msgid "Samba (SMB) Server from the App Store"
 msgstr ""
 
-msgctxt "#32107"
-msgid "Discard"
-msgstr ""
-
-msgctxt "#32108"
-msgid "Keep editing"
-msgstr ""
-
 msgctxt "#32111"
 msgid "Folders that a NAS or computer shares over SMB or NFS, mounted on this device."
 msgstr ""
 
 msgctxt "#32112"
 msgid "Folders on this device, shared with other devices over Samba or NFS."
+msgstr ""
+
+msgctxt "#32113"
+msgid "Mounting %s…"
 msgstr ""

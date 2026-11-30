@@ -1,4 +1,0 @@
-# mounts-and-shares-app-osmc: the My OSMC Mounts and Shares module (running as osmc inside
-# Kodi) may run its root helper, and nothing else through this rule. The helper validates
-# every request.
-osmc ALL=(root) NOPASSWD: /usr/lib/mounts-and-shares/remotestorage-helper

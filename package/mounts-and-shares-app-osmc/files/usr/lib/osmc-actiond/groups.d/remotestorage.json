@@ -1,0 +1,19 @@
+{
+    "name": "remotestorage",
+    "description": "Mounts and Shares (mounts-and-shares-app-osmc)",
+    "exec": "/usr/lib/mounts-and-shares/remotestorage-helper",
+    "timeout": 120,
+    "notify": {
+        "heading": "Mounts and Shares",
+        "icon": "/usr/share/kodi/addons/script.module.osmcsetting.remotestorage/resources/media/icon.png"
+    },
+    "actions": {
+        "version": {"timeout": 10},
+        "list": {"timeout": 90},
+        "discover": {"timeout": 40},
+        "check": {"timeout": 90, "title": "Check"},
+        "store": {"timeout": 240, "lock": true, "title": "Store"},
+        "delete": {"timeout": 150, "lock": true, "title": "Delete"},
+        "mount": {"timeout": 150, "async": true, "lock": true, "title": "Mount now"}
+    }
+}

@@ -2,38 +2,29 @@
 """
     Run by the My OSMC settings service every few seconds: while a Mounts and Shares folder
     shows, refresh it when a mount or a share changes without the folder having done it
-    (Kodi opening a mount, a NAS going away, Samba started in Services, a change over SSH).
+    (Kodi opening a mount, a NAS going away, Samba started in Services, a "Mount now" that
+    ended in the background, a change over SSH).
 
     Needs no root: it reads the managed unit files (world-readable), asks systemctl for
-    their state and Samba's and the NFS server's, and looks at the modification times of
-    the share files and of the kernel's NFS export table.
+    their state and Samba's and the NFS server's, looks at the modification times of the
+    share files and of the kernel's NFS export table, and at osmc-actiond's change stamp of
+    the "remotestorage" group. The loop itself is the app.osmc core's FolderWatcher.
 
     SPDX-License-Identifier: GPL-2.0-or-later
 """
 
 import os
 import subprocess
-import time
-from urllib.parse import parse_qsl
 
-import xbmc
+from osmccommon.osmc_watcher import FolderWatcher, actiond_stamp
 
-from .common import BASE_URL, HOME, MODULE_ID, REFRESHED_PROP
+from .common import GROUP, MODULE_ID
 
 UNIT_DIR = '/etc/systemd/system'
 MARKER_PREFIX = '# Managed by script.module.osmcsetting.remotestorage'
 STATE_FILES = ('/etc/samba/smb-remotestorage.conf', '/etc/exports.d/remotestorage.exports',
                '/var/lib/nfs/etab')
 SERVICES = ('smbd.service', 'nfs-server.service')
-CHECK_INTERVAL = 5  # seconds between checks while the folder shows
-
-
-def showing_folder(folder_path):
-    """ Whether the folder showing is one of the Mounts and Shares folders """
-    if not folder_path.startswith(BASE_URL):
-        return False
-    query = folder_path[len(BASE_URL):].lstrip('?')
-    return dict(parse_qsl(query)).get('module') == MODULE_ID
 
 
 def modified(path):
@@ -51,12 +42,21 @@ def is_managed(path):
         return False
 
 
-class Watcher(object):
+def active_states(units):
+    try:
+        return tuple(subprocess.run(['systemctl', 'is-active'] + list(units),
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    universal_newlines=True, timeout=5).stdout.split())
+    except (OSError, subprocess.SubprocessError):
+        return ()
+
+
+class Watcher(FolderWatcher):
+    MODULE_ID = MODULE_ID
+    INTERVAL = 5
 
     def __init__(self):
-        self.signature = None
-        self.last_check = 0
-        self.refreshed = HOME.getProperty(REFRESHED_PROP)
+        super(Watcher, self).__init__()
         self.unit_dir_mtime = None
         self.units = ()
 
@@ -78,41 +78,10 @@ class Watcher(object):
             self.units = tuple(units)
         return self.units
 
-    def current(self):
+    def signature(self):
         """ What the folders show, as far as it can be seen without root """
-        units = self.managed_units() + SERVICES
-        try:
-            states = subprocess.run(['systemctl', 'is-active'] + list(units),
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    universal_newlines=True, timeout=5).stdout.split()
-        except (OSError, subprocess.SubprocessError):
-            states = []
-        files = tuple(modified(os.path.join(UNIT_DIR, unit)) for unit in units[:-len(SERVICES)])
-        return units, tuple(states), files, tuple(modified(path) for path in STATE_FILES)
-
-    def poll(self):
-        if not showing_folder(xbmc.getInfoLabel('Container.FolderPath')):
-            self.signature = None
-            return
-
-        now = time.time()
-        if now - self.last_check < CHECK_INTERVAL:
-            return
-        self.last_check = now
-
-        current = self.current()
-
-        refreshed = HOME.getProperty(REFRESHED_PROP)
-        if refreshed != self.refreshed:
-            # the folder redrew itself after a change made from it: that state is known
-            self.refreshed = refreshed
-            self.signature = current
-            return
-
-        if self.signature is not None and current != self.signature:
-            # leave the folder alone while a dialog (an editor, a question) is open;
-            # the change is still there to see at the next check
-            if xbmc.getCondVisibility('System.HasActiveModalDialog'):
-                return
-            xbmc.executebuiltin('Container.Refresh')
-        self.signature = current
+        units = self.managed_units()
+        return (units, active_states(units + SERVICES),
+                tuple(modified(os.path.join(UNIT_DIR, unit)) for unit in units),
+                tuple(modified(path) for path in STATE_FILES),
+                actiond_stamp(GROUP))

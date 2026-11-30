@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# up to 2.0.x Kodi ran the helper through sudo (/etc/sudoers.d/mounts-and-shares);
+# osmc-actiond runs it now (action group "remotestorage")
+dpkg-maintscript-helper rm_conffile /etc/sudoers.d/mounts-and-shares 2.1.0~ -- "$@"
+
 MODULE_ID="script.module.osmcsetting.remotestorage"
 CTL="/usr/bin/osmc-addon-ctl"
 
@@ -11,6 +15,14 @@ case "$1" in
             "$CTL" remove "$MODULE_ID" || true
         fi
         rm -rf /run/remotestorage
+        # bytecode Kodi wrote next to the packaged add-on (My OSMC runs it as osmc, and
+        # mediacenter-addon-osmc gives script.module.osmc* to osmc): dpkg could not remove
+        # those folders
+        dir="/usr/share/kodi/addons/$MODULE_ID"
+        if [ -d "$dir" ]; then
+            find "$dir" -depth -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+            find "$dir" -depth -type d -empty -delete 2>/dev/null || true
+        fi
         ;;
 esac
 

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
-<addon id="script.module.osmcsetting.remotestorage" name="Mounts and Shares" version="2.0.2" provider-name="OSMC">
+<addon id="script.module.osmcsetting.remotestorage" name="Mounts and Shares" version="2.1.0" provider-name="OSMC">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
         <import addon="script.module.osmccommon" version="0.1.0"/>

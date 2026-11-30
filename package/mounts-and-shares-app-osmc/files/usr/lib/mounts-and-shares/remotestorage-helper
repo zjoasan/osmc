@@ -3,18 +3,23 @@
 """
     Root helper of My OSMC > Mounts and Shares (mounts-and-shares-app-osmc)
 
-    The My OSMC module (script.module.osmcsetting.remotestorage) runs as osmc and calls
-        sudo -n /usr/lib/mounts-and-shares/remotestorage-helper <action>
-    which /etc/sudoers.d/mounts-and-shares allows. It reads one JSON object on stdin and
-    writes one JSON object on stdout:
+    The My OSMC module (script.module.osmcsetting.remotestorage) runs as osmc inside Kodi
+    and never runs this itself: it asks osmc-actiond, the app.osmc core's action backend,
+    which runs `remotestorage-helper <action>` as root for the action group "remotestorage"
+    (/usr/lib/osmc-actiond/groups.d/remotestorage.json). The protocol is osmc-actiond's
+    exec protocol: one JSON object on stdin, one on stdout,
         {"ok": true, ...}   or   {"ok": false, "error": "..."}
+    and lines "@progress <percent> <text>" on stderr for the progress dialog.
 
-    Actions: version, list, check, store, delete, mount, discover
-             notify_failures   run by remotestorage-notify.service when a mount fails
-             migrate           run by the postinst: brings managed units up to date
+    Actions: version, list, check, store, delete, mount, discover    (the group offers these)
+             notify_failures   run as root by remotestorage-notify.service when a mount fails
+             migrate           run as root by the postinst: brings managed units up to date
+             (ROOT_ONLY_ACTIONS: the group does not offer them, Kodi has no use for them)
     Kinds:   "mount" (SMB/NFS client mounts) and "share" (Samba/NFS server shares)
 
     Everything arriving here is validated again: the Kodi side is not trusted.
+    A timeout or Cancel (osmc-actiond sends SIGTERM) still cleans up: a test mount is
+    unmounted, temporary credential files are removed, nothing is half written.
     No shell is ever used; all commands are argument lists.
 
     What it manages (and nothing else):
@@ -36,13 +41,14 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 
-VERSION = '2.0.2'
+VERSION = '2.1.0'
 
 # every managed file starts with MARKER; files from older versions with another text after
 # the prefix are still recognised
@@ -61,6 +67,8 @@ PATHS = {
     'state_dir': '/run/remotestorage',
     'defaults': '/etc/default/mounts-and-shares',
 }
+
+KODI_USER = 'osmc'      # owns the files of SMB mounts and of writable guest Samba shares
 
 NOTIFY_UNIT = 'remotestorage-notify.service'
 OSMC_NOTIFY = 'osmc-notify'
@@ -161,16 +169,20 @@ def remove_file(path):
 
 
 def owner():
-    """The unprivileged user that should own mounted files (normally osmc)."""
-    candidates = [os.environ.get('SUDO_USER'), 'osmc']
-    for name in candidates:
-        if name and name != 'root':
-            try:
-                entry = pwd.getpwnam(name)
-                return entry.pw_name, entry.pw_uid, entry.pw_gid
-            except KeyError:
-                continue
-    return 'osmc', 1000, 1000
+    """The user that owns the files of SMB mounts: Kodi's user (name, uid, gid)."""
+    try:
+        entry = pwd.getpwnam(KODI_USER)
+        return entry.pw_name, entry.pw_uid, entry.pw_gid
+    except KeyError:
+        return KODI_USER, 1000, 1000
+
+
+def progress(percent, text):
+    """A step of a slow action, for My OSMC's progress dialog (osmc-actiond reads these
+    lines from stderr); nothing when run directly, e.g. by the postinst."""
+    if os.environ.get('OSMC_ACTIOND_JOB'):
+        sys.stderr.write('@progress %d %s\n' % (percent, text))
+        sys.stderr.flush()
 
 
 def yes_no(value):
@@ -708,7 +720,8 @@ def check_mount(payload):
             warnings.append('Check the permissions on the server.')
         return {'message': message, 'warnings': warnings}
     finally:
-        if mounted:
+        # also when stopped while mount ran: the kernel may have mounted it by then
+        if mounted or os.path.ismount(tmpdir):
             rc, _, _ = run(['umount', tmpdir], timeout=20)
             if rc != 0:
                 run(['umount', '-l', tmpdir], timeout=20)
@@ -780,10 +793,12 @@ def write_units(mount, credentials):
 def start_mount(mount, base):
     """Enables the automount and mounts now. Returns None, or why mounting failed."""
     keep_quiet(base)
+    progress(30, 'Starting the automount of %s' % mount['local'])
     run(['systemctl', 'reset-failed', base + '.mount', base + '.automount'], timeout=10)
     rc, out, err = run(['systemctl', 'enable', '--now', base + '.automount'], timeout=30)
     if rc != 0:
         raise Err('systemd could not start the automount: %s' % last_line(err or out))
+    progress(50, 'Mounting %s' % mount_what(mount))
     rc, out, err = run(['systemctl', 'start', base + '.mount'], timeout=45)
     if rc == 0:
         return None
@@ -804,6 +819,7 @@ def store_mount(payload):
     base = systemd_escape_path(mount['local'])
 
     if old:
+        progress(10, 'Unmounting %s' % old.get('local'))
         unmount(old)
 
     os.makedirs(mount['local'], mode=0o755, exist_ok=True)
@@ -852,6 +868,7 @@ def delete_mount(payload):
     old = find_mount(name)
     if not old:
         raise Err('Mount "%s" does not exist' % name)
+    progress(20, 'Unmounting %s' % old.get('local'))
     unmount(old)
     remove_units(old['unit'])
     remove_file(cred_path(name))
@@ -1354,14 +1371,27 @@ ACTIONS = {
     'migrate': migrate,
 }
 LOCKED_ACTIONS = ('store', 'delete', 'mount', 'migrate')
+# run as root directly (remotestorage-notify.service, the postinst), never from Kodi: the
+# osmc-actiond group offers every other action and none of these
+ROOT_ONLY_ACTIONS = ('notify_failures', 'migrate')
+
+
+class Stopped(BaseException):
+    """osmc-actiond stopped the action (timeout or Cancel): unwind, so that every finally
+    block cleans up (a test mount, a temporary credential file, a half written file)."""
+
+
+def stop(signum, frame):
+    raise Stopped()
 
 
 def main(argv):
     action = argv[1] if len(argv) > 1 else ''
     lock = None
+    signal.signal(signal.SIGTERM, stop)
     try:
         if os.geteuid() != 0:
-            raise Err('The helper must run as root (via sudo)')
+            raise Err('The helper must run as root: My OSMC runs it through osmc-actiond')
         handler = ACTIONS.get(action)
         if not handler:
             raise Err('Unknown action "%s"' % action)
@@ -1379,8 +1409,12 @@ def main(argv):
         result = {'ok': False, 'error': str(error)}
     except ValueError as error:
         result = {'ok': False, 'error': 'Invalid request: %s' % error}
+    except Stopped:
+        result = {'ok': False, 'error': 'Stopped', 'code': 'cancelled'}
     except Exception as error:  # report, never crash silently
-        result = {'ok': False, 'error': 'Internal error: %s' % error, 'trace': traceback.format_exc()}
+        trace = traceback.format_exc()
+        sys.stderr.write(trace)  # kept by osmc-actiond: osmc-action logs --group remotestorage
+        result = {'ok': False, 'error': 'Internal error: %s' % error, 'trace': trace}
     finally:
         if lock:
             lock.close()

@@ -1,10 +1,13 @@
 #!/bin/sh
 set -e
 
+# up to 2.0.x Kodi ran the helper through sudo (/etc/sudoers.d/mounts-and-shares);
+# osmc-actiond runs it now (action group "remotestorage")
+dpkg-maintscript-helper rm_conffile /etc/sudoers.d/mounts-and-shares 2.1.0~ -- "$@"
+
 MODULE_ID="script.module.osmcsetting.remotestorage"
 CTL="/usr/bin/osmc-addon-ctl"
 HELPER="/usr/lib/mounts-and-shares/remotestorage-helper"
-SUDOERS="/etc/sudoers.d/mounts-and-shares"
 KODI_USER="osmc"
 SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
 CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
@@ -14,17 +17,6 @@ OLD_APT_CONF="/etc/apt/apt.conf.d/99-osmc-remotestorage"
 
 log() { echo "mounts-and-shares-app-osmc: $*"; }
 systemd_running() { [ -d /run/systemd/system ]; }
-
-check_sudoers() {
-    # a broken sudoers file would lock out sudo entirely: check ours, remove it if bad
-    [ -f "$SUDOERS" ] || return 0
-    chown root:root "$SUDOERS"
-    chmod 0440 "$SUDOERS"
-    if command -v visudo >/dev/null 2>&1 && ! visudo -cqf "$SUDOERS"; then
-        log "$SUDOERS failed the sudoers check and was removed" >&2
-        rm -f "$SUDOERS"
-    fi
-}
 
 remove_old_install() {
     # the zip version's tools/install.sh patched My OSMC and added an apt hook that re-patched it
@@ -80,7 +72,6 @@ refresh_my_osmc() {
 
 case "$1" in
     configure)
-        check_sudoers
         remove_old_install
         if systemd_running; then
             systemctl daemon-reload >/dev/null 2>&1 || true

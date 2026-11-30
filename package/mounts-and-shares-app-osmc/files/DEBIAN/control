@@ -1,11 +1,11 @@
 Origin: OSMC
 Package: mounts-and-shares-app-osmc
-Version: 2.0.2
+Version: 2.1.0
 Section: admin
 Essential: No
 Priority: optional
 Architecture: all
-Depends: mediacenter-addon-osmc (>= 3.0.807), python3 (>= 3.9), sudo, systemd, mount, procps, cifs-utils, smbclient
+Depends: osmc-actiond (>= 1.0.0), mediacenter-addon-osmc (>= 3.0.808), osmc-addon-ctl, python3 (>= 3.9), systemd, mount, procps, cifs-utils, smbclient
 Recommends: nfs-common
 Suggests: smb-app-osmc, nfs-kernel-server
 Maintainer: Joakim Sandström <joakims@osmc.tv>
@@ -16,8 +16,9 @@ Description: Mounts and Shares for OSMC: SMB/NFS mounts and Samba/NFS shares in 
  blocks the boot. Every mount and share can be checked before it is stored.
  .
  Installs the My OSMC module (script.module.osmcsetting.remotestorage), its
- root helper, and remotestorage-notify.service, which reports a failed mount in
- Kodi (osmc-notify).
+ root helper (run by osmc-actiond, action group "remotestorage"), and
+ remotestorage-notify.service, which reports a failed mount in Kodi
+ (osmc-notify).
  .
  NFS mounts need nfs-common, Samba shares the Samba (SMB) Server app and NFS
  shares nfs-kernel-server; the module says so when one is missing.
