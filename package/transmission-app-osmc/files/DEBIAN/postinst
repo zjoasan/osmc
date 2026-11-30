@@ -1,5 +1,29 @@
 #!/bin/bash
 
+MODULE_ID="script.module.osmcsetting.transmission"
+CTL="/usr/bin/osmc-addon-ctl"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+
+kodi_addon() {  # kodi_addon register|update <id>
+	if [ ! -x "$CTL" ]; then
+		echo "transmission-app-osmc: osmc-addon-ctl is missing: enable $2 in Kodi > Add-ons > My add-ons"
+		return 0
+	fi
+	# exit code 4 (queued until Kodi runs) is a normal outcome during an install
+	if [ "$1" = register ]; then
+		"$CTL" register --enable "$2" || true
+	else
+		"$CTL" update "$2" || true
+	fi
+}
+
+refresh_my_osmc() {
+	# let a running My OSMC list Transmission now, not at the next Kodi start
+	[ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ] || return 0
+	timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+}
+
 if [ "$1" = "configure" ]; then
 
 	systemctl daemon-reload
@@ -15,7 +39,18 @@ if [ "$1" = "configure" ]; then
 		fi
 	fi
 
+	# My OSMC > Transmission: a fresh install registers and enables the module, an upgrade
+	# keeps the user's on/off choice (osmc-actiond reads its group file by itself)
+	if [ -z "$2" ] || dpkg --compare-versions "$2" lt "3.0.0-3"; then
+		kodi_addon register "$MODULE_ID"
+	else
+		kodi_addon update "$MODULE_ID"
+	fi
+
 	if ischroot; then exit 0; fi
-	if systemctl is-enabled transmission.service >/dev/null; then systemctl start transmission.service; fi
-	sysctl -p
+	# --no-block: the unit waits 10 seconds before it starts; the install need not
+	if systemctl is-enabled transmission.service >/dev/null; then systemctl start --no-block transmission.service; fi
+	sysctl -q -p /etc/sysctl.d/transmission.conf
+	refresh_my_osmc
 fi
+exit 0

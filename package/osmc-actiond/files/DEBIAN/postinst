@@ -1,0 +1,21 @@
+#!/bin/sh
+set -e
+
+log() { echo "osmc-actiond: $*"; }
+systemd_running() { [ -d /run/systemd/system ]; }
+
+case "$1" in
+    configure)
+        install -d -m 0755 /etc/osmc-actiond /etc/osmc-actiond/groups.d
+        install -d -m 0700 /var/lib/osmc-actiond
+        systemctl enable osmc-actiond.socket >/dev/null 2>&1 || true
+        if systemd_running; then
+            systemctl daemon-reload >/dev/null 2>&1 || true
+            # an upgrade: the running daemon (if any) is replaced at its next start
+            systemctl stop osmc-actiond.service >/dev/null 2>&1 || true
+            systemctl restart osmc-actiond.socket || log "could not start osmc-actiond.socket"
+        fi
+        ;;
+esac
+
+exit 0

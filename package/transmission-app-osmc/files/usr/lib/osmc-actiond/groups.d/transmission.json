@@ -1,0 +1,10 @@
+{
+    "name": "transmission",
+    "description": "Transmission BitTorrent client (transmission-app-osmc)",
+    "module": "/usr/lib/transmission-app-osmc/actiond-transmission.py",
+    "units": ["transmission.service"],
+    "notify": {
+        "heading": "Transmission",
+        "icon": "/usr/share/kodi/addons/script.module.osmcsetting.transmission/resources/media/icon.png"
+    }
+}

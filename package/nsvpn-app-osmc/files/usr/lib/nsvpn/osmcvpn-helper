@@ -4,7 +4,10 @@
     Privileged backend for script.module.osmcsetting.vpn (OpenVPN + WireGuard client).
 
     Installed by nsvpn-app-osmc as /usr/lib/nsvpn/osmcvpn-helper (root-owned) and run as
-    root via `sudo -n /usr/lib/nsvpn/osmcvpn-helper <action>` (see /etc/sudoers.d/nsvpn).
+    root by osmc-actiond as `/usr/lib/nsvpn/osmcvpn-helper <action>` (action group "vpn",
+    /usr/lib/osmc-actiond/groups.d/vpn.json): it adds the timeouts, the jobs that keep running
+    while Kodi goes on, and the notification when one nobody watches ends. By hand, as root:
+        osmc-action call vpn status
     nsvpn-monitor loads it as a module for the same view of the profiles and namespaces.
     Reads one JSON object on stdin, writes one JSON object on stdout:
         {"ok": true, ...}   or   {"ok": false, "error": "..."}
@@ -40,7 +43,7 @@ import tempfile
 import time
 import traceback
 
-VERSION = '1.1.0'
+VERSION = '1.3.0'  # the package's version (build.sh checks it)
 
 MARKER = '# Managed by script.module.osmcsetting.vpn (My OSMC > VPN)'
 META = '# osmcvpn-meta: '
@@ -1431,7 +1434,7 @@ def main(argv):
     lock = None
     try:
         if os.geteuid() != 0:
-            raise Err('The helper must run as root (via sudo)')
+            raise Err('The helper must run as root (osmc-actiond runs it)')
         handler = ACTIONS.get(action)
         if not handler:
             raise Err('Unknown action "%s"' % action)

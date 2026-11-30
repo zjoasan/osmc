@@ -1,22 +1,29 @@
 #!/bin/sh
 set -e
-ADDON_ID="service.fcast.receiver"
-ADDON_SRC="/usr/share/fcast-app-osmc/addon/$ADDON_ID"
-KODI_USER="${FCAST_KODI_USER:-osmc}"
+
+RECEIVER_ID="service.fcast.receiver"
+MODULE_ID="script.module.osmcsetting.fcast"
+CTL="/usr/bin/osmc-addon-ctl"
+KODI_USER="osmc"
 
 case "$1" in
     remove|purge)
         rm -f /etc/avahi/services/fcast-osmc.service
         systemctl reload avahi-daemon 2>/dev/null || true
-        KODI_HOME=$(getent passwd "$KODI_USER" | cut -d: -f6 || true)
-        if [ -n "$KODI_HOME" ]; then
-            target="$KODI_HOME/.kodi/addons/$ADDON_ID"
-            if [ -L "$target" ] && [ "$(readlink "$target")" = "$ADDON_SRC" ]; then
-                rm -f "$target"
-            fi
-            if [ "$1" = purge ]; then
-                rm -rf "$KODI_HOME/.kodi/userdata/addon_data/$ADDON_ID"
-            fi
+        # the files are gone now, so Kodi forgets the add-ons on its rescan
+        if [ -x "$CTL" ]; then
+            "$CTL" remove "$MODULE_ID" >/dev/null 2>&1 || true
+            "$CTL" remove "$RECEIVER_ID" >/dev/null 2>&1 || true
+        fi
+        # what is left is bytecode Kodi and osmc-actiond wrote: dpkg could not remove those folders
+        for dir in "/usr/share/kodi/addons/$RECEIVER_ID" "/usr/share/kodi/addons/$MODULE_ID" /usr/lib/fcast-app-osmc; do
+            [ -d "$dir" ] || continue
+            find "$dir" -depth -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
+            find "$dir" -depth -type d -empty -delete 2>/dev/null || true
+        done
+        home=$(getent passwd "$KODI_USER" | cut -d: -f6 || true)
+        if [ -n "$home" ] && [ "$1" = purge ]; then
+            rm -rf "$home/.kodi/userdata/addon_data/$RECEIVER_ID" "$home/.kodi/userdata/addon_data/$MODULE_ID"
         fi
         ;;
 esac

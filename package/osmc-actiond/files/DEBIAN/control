@@ -1,0 +1,21 @@
+Origin: OSMC
+Package: osmc-actiond
+Version: 1.0.0
+Section: admin
+Essential: No
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.9), systemd
+Recommends: osmc-addon-ctl
+Maintainer: Joakim Sandström <joakims@osmc.tv>
+Description: Shared action backend for the OSMC apps
+ osmc-actiond runs the privileged and slow work of the My OSMC modules and
+ their apps (start a service, talk to a daemon's RPC, run an app's helper)
+ on their behalf: one place for timeouts, captured output, structured JSON
+ replies, jobs that keep running while Kodi goes on, progress, cancelling,
+ and a notification in Kodi when a job nobody watches ends.
+ .
+ It listens on the Unix socket /run/osmc-actiond.sock (root and the osmc
+ group only, no network port), is started by systemd on the first request
+ and exits again when idle. Apps add their actions with a file in
+ /usr/lib/osmc-actiond/groups.d. Includes osmc-action, a command line client.

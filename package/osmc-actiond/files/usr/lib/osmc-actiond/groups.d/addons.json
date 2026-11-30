@@ -1,0 +1,6 @@
+{
+    "name": "addons",
+    "description": "Kodi add-ons (osmc-addon-ctl)",
+    "module": "/usr/lib/osmc-actiond/groups/addons.py",
+    "notify": {"heading": "Add-ons"}
+}

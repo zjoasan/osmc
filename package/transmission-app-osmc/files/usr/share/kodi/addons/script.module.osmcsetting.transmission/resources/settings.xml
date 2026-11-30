@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- Transmission's speed limits, as sliders. My OSMC > Transmission > Speed writes the daemon's
+     current values here, opens this dialog, and sends what changed to Transmission when it
+     closes. The daemon stays the place the limits live; these are only what the dialog shows. -->
+<settings version="1">
+    <section id="script.module.osmcsetting.transmission">
+        <category id="speed" label="32100" help="32111">
+            <group id="normal" label="32101">
+                <setting id="down_limited" type="boolean" label="32102" help="32111">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="down_limit" type="integer" label="32103" help="32111" parent="down_limited">
+                    <level>0</level>
+                    <default>1000</default>
+                    <constraints>
+                        <minimum>100</minimum>
+                        <step>100</step>
+                        <maximum>20000</maximum>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable" setting="down_limited">true</dependency>
+                    </dependencies>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                        <formatlabel>32109</formatlabel>
+                    </control>
+                </setting>
+                <setting id="up_limited" type="boolean" label="32104" help="32111">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="up_limit" type="integer" label="32105" help="32111" parent="up_limited">
+                    <level>0</level>
+                    <default>200</default>
+                    <constraints>
+                        <minimum>10</minimum>
+                        <step>10</step>
+                        <maximum>2000</maximum>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable" setting="up_limited">true</dependency>
+                    </dependencies>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                        <formatlabel>32109</formatlabel>
+                    </control>
+                </setting>
+            </group>
+            <group id="alternative" label="32106">
+                <setting id="alt_down" type="integer" label="32107" help="32110">
+                    <level>0</level>
+                    <default>50</default>
+                    <constraints>
+                        <minimum>50</minimum>
+                        <step>50</step>
+                        <maximum>5000</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                        <formatlabel>32109</formatlabel>
+                    </control>
+                </setting>
+                <setting id="alt_up" type="integer" label="32108" help="32110">
+                    <level>0</level>
+                    <default>50</default>
+                    <constraints>
+                        <minimum>10</minimum>
+                        <step>10</step>
+                        <maximum>1000</maximum>
+                    </constraints>
+                    <control type="slider" format="integer">
+                        <popup>false</popup>
+                        <formatlabel>32109</formatlabel>
+                    </control>
+                </setting>
+            </group>
+        </category>
+    </section>
+</settings>

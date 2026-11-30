@@ -1,8 +1,14 @@
 Origin: OSMC
-Version: 3.0.0-2
+Version: 3.0.0-3
 Section: video
 Essential: No
-Depends: libcurl4, libglib2.0-0, libevent-2.1-7, libminiupnpc17, libappindicator3-1, libnatpmp1, zlib1g, libssl1.1, libsystemd0
+Depends: libcurl4, libglib2.0-0, libevent-2.1-7, libminiupnpc17, libappindicator3-1, libnatpmp1, zlib1g, libssl1.1, libsystemd0, osmc-actiond (>= 1.0.0), mediacenter-addon-osmc (>= 3.0.808), osmc-addon-ctl
 Priority: optional
 Maintainer: Sam G Nazarko <email@samnazarko.co.uk>
 Description: Transmission for OSMC
+ The Transmission BitTorrent daemon, with its web interface on port 9091,
+ and My OSMC > Transmission (script.module.osmcsetting.transmission): the
+ torrents with progress, speeds, time left and ratio, pause and resume,
+ add from a magnet link or .torrent web address, remove (with or without
+ the files), speed limits and alternative speeds. The module works through
+ osmc-actiond (group "transmission").

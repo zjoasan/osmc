@@ -1,6 +1,8 @@
 all:
 	sudo bash build.sh
 
-clean:
-	sudo rm -f *.deb > /dev/null 2>&1
+test:
+	python3 -B tests/test_fcast.py
 
+clean:
+	sudo rm -f *.deb *-fcast-app-osmc.json > /dev/null 2>&1

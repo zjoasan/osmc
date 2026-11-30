@@ -1,5 +1,21 @@
 #!/bin/bash
 
-if [ "$1" = "remove" ]; then
-	sysctl -p
+MODULE_ID="script.module.osmcsetting.transmission"
+CTL="/usr/bin/osmc-addon-ctl"
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+	# the files are gone now, so Kodi forgets the module on its rescan
+	if [ -x "$CTL" ]; then "$CTL" remove "$MODULE_ID" >/dev/null 2>&1 || true; fi
+	# what is left is bytecode Kodi and osmc-actiond wrote: dpkg could not remove those folders
+	for dir in "/usr/share/kodi/addons/$MODULE_ID" /usr/lib/transmission-app-osmc; do
+		[ -d "$dir" ] || continue
+		find "$dir" -depth -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null
+		find "$dir" -depth -type d -empty -delete 2>/dev/null
+	done
 fi
+
+if [ "$1" = "purge" ]; then
+	# the Transmission password My OSMC kept (osmc-actiond group "transmission")
+	rm -rf /var/lib/osmc-actiond/transmission
+fi
+exit 0

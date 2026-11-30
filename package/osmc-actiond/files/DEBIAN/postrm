@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    remove|purge)
+        rm -rf /run/osmc-actiond /run/osmc-actiond.sock
+        # bytecode Python may have written next to the packaged files
+        rm -rf /usr/lib/osmc-actiond/groups/__pycache__
+        rm -f /usr/lib/python3/dist-packages/__pycache__/osmc_actiond_client.*.pyc
+        rmdir /usr/lib/osmc-actiond/groups /usr/lib/osmc-actiond/groups.d /usr/lib/osmc-actiond 2>/dev/null || true
+        ;;
+esac
+
+if [ "$1" = "purge" ]; then
+    # what the groups stored (e.g. an app's saved credentials) and local group files
+    rm -rf /var/lib/osmc-actiond
+    rmdir /etc/osmc-actiond/groups.d /etc/osmc-actiond 2>/dev/null || true
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+exit 0

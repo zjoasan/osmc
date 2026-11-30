@@ -1,0 +1,1111 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""
+    osmc-actiond - the shared action backend of the OSMC apps.
+
+    One root daemon that runs the privileged or slow work of the My OSMC modules and their
+    apps, so each app does not need its own sudo rule, JSON plumbing, timeouts, busy
+    dialogs and job handling. Started by systemd on the first request
+    (osmc-actiond.socket) and gone again after IDLE_EXIT seconds without work.
+
+    Transport: HTTP/1.0 over the Unix socket /run/osmc-actiond.sock (root:osmc 0660; the
+    caller's uid is checked too, with SO_PEERCRED). No TCP port: nothing on the network,
+    in another network namespace or in a container can reach it, and it can be tried over SSH:
+        curl -s --unix-socket /run/osmc-actiond.sock http://actiond/v1/status
+        osmc-action call service status unit=myapp.service
+
+        GET  /v1/status                         version, groups and their actions
+        POST /v1/action/<group>/<action>        JSON payload in; the reply out, or with
+                                                ?async=1 (or an async action) 202 + a job
+        GET  /v1/jobs                           recent jobs
+        GET  /v1/jobs/<id>                      one job: state, progress, text, result
+        POST /v1/jobs/<id>/cancel               stop it (the process group gets SIGTERM)
+        POST /v1/jobs/<id>/detach               nobody watches it any more: report its end
+                                                in Kodi with osmc-notify
+        GET  /v1/logs?lines=N&group=G           what ran, how long, how it ended (never
+                                                the payloads: they may hold passwords)
+
+    Every reply is one JSON object with "ok". An action reply keeps the shape the app's
+    helper gave it ({"ok": true, "items": [...]}, or {"ok": false, "error": "..."}) plus
+    "job" and, when failed, "code" (not_found, invalid, failed, timeout, cancelled,
+    internal, or one the group chose, e.g. "auth").
+
+    Action groups are declared by packages in /usr/lib/osmc-actiond/groups.d/<name>.json
+    (and /etc/osmc-actiond/groups.d for local ones, which win). Two kinds:
+
+        "exec":   a helper speaking the protocol the existing app helpers already speak:
+                  `<exec> <action>`, one JSON object on stdin, one on stdout. Lines
+                  "@progress <percent> <text>" on stderr become the job's progress.
+                  Runs as "user" (default root). An app's existing sudo helper fits as it is.
+        "module": a Python file loaded into the daemon, with ACTIONS = {name: fn(payload,
+                  ctx)} and optional ACTION_OPTIONS. For chatty or stateful backends (an
+                  RPC session that should outlive one call). ctx gives progress(),
+                  cancelled(), run(), log(), state_dir, mark_changed() and ActionError.
+
+    Group files, helpers and modules must be owned by root and not writable by others:
+    anything else is refused, so a file a non-root user can change never runs as root.
+
+    Per action: "timeout" (seconds), "async" (default for clients: run as a job, answer
+    at once), "lock" (one at a time per group), "changes" (after it, touch
+    /run/osmc-actiond/changed/<group>, which the folder watchers in Kodi look at without
+    root), "title" (for the progress dialog and the notification).
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+"""
+
+import grp
+import http.server
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pwd
+import re
+import secrets
+import signal
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from collections import OrderedDict, deque
+from urllib.parse import parse_qsl, urlsplit
+
+# runs as root: no __pycache__ next to packaged files (dpkg could not remove their folders)
+sys.dont_write_bytecode = True
+
+VERSION = '1.0.0'
+
+SOCKET_PATH = os.environ.get('OSMC_ACTIOND_SOCKET', '/run/osmc-actiond.sock')
+RUN_DIR = os.environ.get('OSMC_ACTIOND_RUN_DIR', '/run/osmc-actiond')
+STATE_DIR = os.environ.get('OSMC_ACTIOND_STATE_DIR', '/var/lib/osmc-actiond')
+GROUP_DIRS = os.environ.get('OSMC_ACTIOND_GROUP_DIRS',
+                            '/usr/lib/osmc-actiond/groups.d:/etc/osmc-actiond/groups.d').split(':')
+CLIENT_GROUP = os.environ.get('OSMC_ACTIOND_CLIENT_GROUP', 'osmc')
+TRUSTED_UID = int(os.environ.get('OSMC_ACTIOND_TRUSTED_UID', '0'))
+OSMC_NOTIFY = os.environ.get('OSMC_ACTIOND_NOTIFY', '/usr/bin/osmc-notify')
+
+IDLE_EXIT = 300          # seconds without work before a socket-activated daemon exits
+MAX_RUNNING = 4          # jobs running at the same time; more wait as "queued"
+KEEP_JOBS = 100          # finished jobs remembered
+KEEP_LOG = 500           # log entries remembered
+FORGOTTEN_AFTER = 30     # a running job nobody asked about for this long reports its end itself
+MAX_BODY = 4 << 20
+MAX_OUTPUT = 4 << 20
+DEFAULT_TIMEOUT = 120
+MAX_TIMEOUT = 3600
+KILL_GRACE = 5
+PATH_ENV = os.environ.get('OSMC_ACTIOND_PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+
+RE_GROUP = re.compile(r'^[a-z][a-z0-9_-]{0,31}$')
+RE_ACTION = re.compile(r'^[a-z][a-z0-9_]{0,47}$')
+RE_JOB = re.compile(r'^[0-9a-f]{12}$')
+RE_UNIT = re.compile(r'^[A-Za-z0-9@._:-]{1,200}\.(service|socket|timer|mount|automount|path|target)$')
+RE_PROGRESS = re.compile(r'^@progress\s+(-?\d{1,3})(?:\s+(.*))?$')
+ACTION_KEYS = ('timeout', 'async', 'lock', 'changes', 'title')
+
+FINISHED = ('done', 'failed', 'timeout', 'cancelled')
+
+
+class ActionError(Exception):
+    """An error with a message meant for the user; code tells the client what kind."""
+
+    def __init__(self, message, code='failed', **extra):
+        super(ActionError, self).__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+def log(message):
+    # stdout goes to the journal: journalctl -u osmc-actiond
+    sys.stdout.write(message.rstrip() + '\n')
+    sys.stdout.flush()
+
+
+def now():
+    return time.time()
+
+
+# --------------------------------------------------------------------------- trust
+
+def trusted(path):
+    """Whether root may run or read path: it and its folder are owned by root (TRUSTED_UID)
+    and not writable by group or others. Symlinks are followed to what they point at."""
+    try:
+        real = os.path.realpath(path)
+        for item in (real, os.path.dirname(real)):
+            info = os.stat(item)
+            if info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
+                return False
+        return os.path.isfile(real)
+    except OSError:
+        return False
+
+
+def file_signature(path):
+    try:
+        info = os.stat(path)
+        # ctime, mode and owner too: a chmod or chown must be seen (and judged by trusted())
+        return (path, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode, info.st_uid)
+    except OSError:
+        return (path, None)
+
+
+# --------------------------------------------------------------------------- groups
+
+class ActionSpec(object):
+    __slots__ = ('name', 'timeout', 'run_async', 'lock', 'changes', 'title')
+
+    def __init__(self, name, options, default_timeout):
+        options = options or {}
+        self.name = name
+        self.timeout = int(options.get('timeout', default_timeout))
+        self.run_async = bool(options.get('async', False))
+        self.lock = bool(options.get('lock', False))
+        self.changes = bool(options.get('changes', self.lock or self.run_async))
+        self.title = str(options.get('title', '') or '')
+
+    def public(self):
+        return {'timeout': self.timeout, 'async': self.run_async, 'lock': self.lock,
+                'changes': self.changes, 'title': self.title}
+
+
+def check_options(where, options):
+    if not isinstance(options, dict):
+        raise ValueError('%s: must be an object' % where)
+    for key, value in options.items():
+        if key not in ACTION_KEYS:
+            raise ValueError('%s: unknown key "%s"' % (where, key))
+        if key == 'timeout' and (not isinstance(value, int) or not 1 <= value <= MAX_TIMEOUT):
+            raise ValueError('%s: timeout must be 1..%d seconds' % (where, MAX_TIMEOUT))
+        if key in ('async', 'lock', 'changes') and not isinstance(value, bool):
+            raise ValueError('%s: %s must be true or false' % (where, key))
+        if key == 'title' and not isinstance(value, str):
+            raise ValueError('%s: title must be text' % where)
+
+
+def load_module(name, path):
+    """Imports a module group's file, with ActionError available in it as a global."""
+    loader = importlib.machinery.SourceFileLoader('osmc_actiond_group_%s' % name.replace('-', '_'), path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    module.ActionError = ActionError
+    loader.exec_module(module)
+    if not isinstance(getattr(module, 'ACTIONS', None), dict):
+        raise ValueError('%s defines no ACTIONS' % path)
+    return module
+
+
+class Group(object):
+    """One action group, from its groups.d file."""
+
+    def __init__(self, data, source):
+        if not isinstance(data, dict):
+            raise ValueError('not a JSON object')
+        known = ('name', 'description', 'exec', 'module', 'user', 'timeout', 'actions', 'units', 'notify')
+        for key in data:
+            if key not in known:
+                raise ValueError('unknown key "%s"' % key)
+        self.name = data.get('name')
+        if not isinstance(self.name, str) or not RE_GROUP.match(self.name):
+            raise ValueError('"name" must be lowercase letters, digits, "-" or "_" (max 32)')
+        self.source = source
+        self.description = str(data.get('description', ''))
+        self.timeout = data.get('timeout', DEFAULT_TIMEOUT)
+        if not isinstance(self.timeout, int) or not 1 <= self.timeout <= MAX_TIMEOUT:
+            raise ValueError('"timeout" must be 1..%d seconds' % MAX_TIMEOUT)
+
+        if bool(data.get('exec')) == bool(data.get('module')):
+            raise ValueError('give exactly one of "exec" and "module"')
+        self.kind = 'exec' if data.get('exec') else 'module'
+        self.path = data.get(self.kind)
+        if not isinstance(self.path, str) or not os.path.isabs(self.path):
+            raise ValueError('"%s" must be an absolute path' % self.kind)
+        if not os.path.isfile(self.path):
+            raise ValueError('%s does not exist' % self.path)
+        if not trusted(self.path):
+            raise ValueError('%s must be owned by root and not writable by others' % self.path)
+
+        self.user = data.get('user', 'root')
+        if self.kind == 'module' and self.user != 'root':
+            raise ValueError('"user" is for "exec" groups; a module runs inside the daemon')
+        if not isinstance(self.user, str):
+            raise ValueError('"user" must be a user name')
+
+        self.units = data.get('units', [])
+        if not isinstance(self.units, list) or not all(isinstance(u, str) and RE_UNIT.match(u)
+                                                        for u in self.units):
+            raise ValueError('"units" must be a list of systemd unit names')
+
+        self.notify = data.get('notify', {})
+        if not isinstance(self.notify, dict) or \
+                not all(isinstance(v, str) for v in self.notify.values()) or \
+                set(self.notify) - {'heading', 'icon'}:
+            raise ValueError('"notify" may have "heading" and "icon" (text)')
+
+        actions = data.get('actions', {})
+        if not isinstance(actions, dict):
+            raise ValueError('"actions" must be an object')
+        for action, options in actions.items():
+            if action != '*' and not RE_ACTION.match(action):
+                raise ValueError('action name "%s" is not valid' % action)
+            check_options('action "%s"' % action, options)
+
+        self.module = None
+        self.specs = {}
+        if self.kind == 'module':
+            self.module = load_module(self.name, self.path)
+            defaults = getattr(self.module, 'ACTION_OPTIONS', {}) or {}
+            for action in self.module.ACTIONS:
+                if not RE_ACTION.match(action):
+                    raise ValueError('%s: action name "%s" is not valid' % (self.path, action))
+                options = dict(defaults.get(action, {}))
+                options.update(actions.get(action, {}))
+                check_options('action "%s"' % action, options)
+                self.specs[action] = ActionSpec(action, options, self.timeout)
+        else:
+            for action, options in actions.items():
+                self.specs[action] = ActionSpec(action, options, self.timeout)
+
+        self.signature = (file_signature(source), file_signature(self.path))
+
+    def spec(self, action):
+        if not RE_ACTION.match(action or ''):
+            return None
+        if action in self.specs:
+            return self.specs[action]
+        if self.kind == 'exec' and '*' in self.specs:
+            wildcard = self.specs['*']
+            return ActionSpec(action, dict(wildcard.public(), title=''), self.timeout)
+        return None
+
+    def public(self):
+        return {'name': self.name, 'description': self.description, 'kind': self.kind,
+                'actions': dict((name, spec.public()) for name, spec in sorted(self.specs.items())),
+                'units': list(self.units)}
+
+
+class Registry(object):
+    """The groups in GROUP_DIRS; read again when a file there (or a module) changes."""
+
+    def __init__(self, dirs=None):
+        self.dirs = list(dirs or GROUP_DIRS)
+        self.groups = {}
+        self.errors = []
+        self.signature = None
+        self.lock = threading.Lock()
+
+    def files(self):
+        found = OrderedDict()  # file name -> path; a later folder (/etc) wins
+        for folder in self.dirs:
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            for name in names:
+                if name.endswith('.json') and not name.startswith('.'):
+                    found[name] = os.path.join(folder, name)
+        return list(found.values())
+
+    def current_signature(self):
+        parts = [file_signature(folder) for folder in self.dirs]
+        parts += [file_signature(path) for path in self.files()]
+        parts += [file_signature(group.path) for group in self.groups.values()]
+        return tuple(parts)
+
+    def current(self):
+        with self.lock:
+            signature = self.current_signature()
+            if signature != self.signature:
+                self.load()
+                self.signature = self.current_signature()
+            return self.groups
+
+    def load(self):
+        groups, errors = {}, []
+        for path in self.files():
+            try:
+                if not trusted(path):
+                    raise ValueError('must be owned by root and not writable by others')
+                with open(path, 'r', encoding='utf-8') as handle:
+                    data = json.load(handle)
+                old = self.groups.get(data.get('name') if isinstance(data, dict) else None)
+                if old is not None and old.source == path and \
+                        old.signature == (file_signature(path), file_signature(old.path)):
+                    group = old  # unchanged: keep the module and what it remembers
+                else:
+                    group = Group(data, path)
+                if group.name in groups:
+                    raise ValueError('group "%s" is also defined in %s' % (group.name, groups[group.name].source))
+                groups[group.name] = group
+            except Exception as error:  # one bad file must not take the others down
+                errors.append('%s: %s' % (path, error))
+                log('group file %s refused: %s' % (path, error))
+        self.groups, self.errors = groups, errors
+        log('groups: %s' % (', '.join(sorted(groups)) or 'none'))
+
+    def units(self):
+        """{unit: group} of every unit a group lets the service group control."""
+        result = {}
+        for group in self.current().values():
+            for unit in group.units:
+                result.setdefault(unit, group.name)
+        return result
+
+
+# --------------------------------------------------------------------------- processes
+
+def user_ids(name):
+    if name in (None, '', 'root'):
+        return None
+    entry = pwd.getpwnam(name)
+    return entry.pw_uid, entry.pw_gid, os.getgrouplist(entry.pw_name, entry.pw_gid), entry.pw_dir
+
+
+def kill_tree(proc):
+    """SIGTERM to the process group, SIGKILL after KILL_GRACE seconds."""
+    for sig, wait in ((signal.SIGTERM, KILL_GRACE), (signal.SIGKILL, KILL_GRACE)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_process(job, cmd, stdin_text='', timeout=60, user=None, progress=False):
+    """Runs cmd (no shell) for a job. Returns (rc, stdout, stderr, why) where why is None,
+    'timeout' or 'cancelled'. Cancelling the job or the timeout kills the process group."""
+    env = {'PATH': PATH_ENV, 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'HOME': '/root',
+           'OSMC_ACTIOND': VERSION, 'OSMC_ACTIOND_JOB': job.id if job else ''}
+    kwargs = {}
+    ids = user_ids(user)
+    if ids:
+        kwargs.update(user=ids[0], group=ids[1], extra_groups=ids[2])
+        env['HOME'] = ids[3]
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env, start_new_session=True, close_fds=True, cwd='/', **kwargs)
+    except OSError as error:
+        return 127, '', '%s: %s' % (cmd[0], error), None
+
+    out, err_tail = [], deque(maxlen=60)
+    size = [0]
+
+    def feed():
+        try:
+            if stdin_text:
+                proc.stdin.write(stdin_text.encode('utf-8'))
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def read_out():
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            if size[0] < MAX_OUTPUT:
+                out.append(chunk)
+                size[0] += len(chunk)
+
+    def read_err():
+        for raw in iter(proc.stderr.readline, b''):
+            line = raw.decode('utf-8', 'replace').rstrip('\n')
+            match = RE_PROGRESS.match(line) if progress else None
+            if match and job:
+                job.set_progress(int(match.group(1)), match.group(2))
+            else:
+                err_tail.append(line)
+
+    threads = [threading.Thread(target=target, daemon=True) for target in (feed, read_out, read_err)]
+    for thread in threads:
+        thread.start()
+    if job:
+        job.procs.add(proc)
+    deadline = now() + timeout
+    why = None
+    try:
+        while True:
+            try:
+                proc.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if job and job.cancel_event.is_set():
+                why = 'cancelled'
+            elif now() > deadline:
+                why = 'timeout'
+            if why:
+                kill_tree(proc)
+                break
+    finally:
+        if job:
+            job.procs.discard(proc)
+    if why is None and job and job.cancel_event.is_set():
+        why = 'cancelled'  # killed by cancel() before the loop saw the flag
+    for thread in threads:
+        thread.join(timeout=KILL_GRACE)
+    for pipe in (proc.stdout, proc.stderr):
+        try:
+            pipe.close()
+        except OSError:
+            pass
+    stdout = b''.join(out).decode('utf-8', 'replace')
+    return proc.returncode, stdout, '\n'.join(err_tail), why
+
+
+def last_line(text, default=''):
+    lines = [line.strip() for line in (text or '').strip().splitlines() if line.strip()]
+    return lines[-1] if lines else default
+
+
+# --------------------------------------------------------------------------- jobs
+
+class Job(object):
+
+    def __init__(self, group, action, spec, run_async, peer):
+        self.id = secrets.token_hex(6)
+        self.group = group
+        self.action = action
+        self.title = spec.title if spec else ''
+        self.timeout = spec.timeout if spec else DEFAULT_TIMEOUT
+        self.changes = spec.changes if spec else True
+        self.run_async = run_async
+        self.peer = peer
+        self.state = 'queued'
+        self.created = now()
+        self.started = None
+        self.finished = None
+        self.progress = None
+        self.text = ''
+        self.result = None
+        self.error = ''
+        self.code = ''
+        self.stderr = ''
+        self.detached = False
+        self.last_seen = self.created
+        self.cancel_event = threading.Event()
+        self.done_event = threading.Event()
+        self.procs = set()
+        self.lock = threading.Lock()
+
+    def set_progress(self, percent=None, text=None):
+        with self.lock:
+            if percent is not None:
+                self.progress = max(0, min(100, int(percent)))
+            if text is not None:
+                self.text = str(text)[:200]
+
+    @property
+    def finished_state(self):
+        return self.state in FINISHED
+
+    def public(self, with_result=True):
+        data = {'id': self.id, 'group': self.group, 'action': self.action, 'title': self.title,
+                'state': self.state, 'async': self.run_async, 'progress': self.progress,
+                'text': self.text, 'created': self.created, 'started': self.started,
+                'finished': self.finished}
+        if self.finished_state:
+            data['ok'] = self.state == 'done'
+            if self.state != 'done':
+                data.update(error=self.error, code=self.code)
+            if with_result:
+                data['result'] = self.result
+        return data
+
+    def reply(self):
+        """The action's reply, for a client that waited: the helper's own shape."""
+        if self.state == 'done':
+            reply = dict(self.result or {})
+            reply['ok'] = True
+        else:
+            reply = dict(self.result or {})
+            reply.update(ok=False, error=self.error, code=self.code)
+        reply['job'] = self.id
+        return reply
+
+    @classmethod
+    def restore(cls, data):
+        job = cls(data.get('group', ''), data.get('action', ''), None, True, None)
+        for key in ('id', 'title', 'state', 'created', 'started', 'finished', 'progress', 'text',
+                    'result', 'error', 'code'):
+            if key in data:
+                setattr(job, key, data[key])
+        job.done_event.set()
+        return job
+
+
+class Context(object):
+    """What a module group's action gets besides its payload."""
+
+    Error = ActionError
+
+    def __init__(self, daemon, group, job):
+        self._daemon = daemon
+        self.group = group.name
+        self.job = job
+        self.config = group
+        self._state_dir = os.path.join(STATE_DIR, group.name)
+
+    @property
+    def state_dir(self):
+        os.makedirs(self._state_dir, mode=0o700, exist_ok=True)
+        return self._state_dir
+
+    def progress(self, percent=None, text=None):
+        self.job.set_progress(percent, text)
+
+    def cancelled(self):
+        return self.job.cancel_event.is_set()
+
+    def run(self, cmd, timeout=60, stdin=None, user=None):
+        """(rc, stdout, stderr) of a command (an argument list, never a shell)."""
+        if self.cancelled():
+            raise ActionError('Cancelled', code='cancelled')
+        rc, out, err, why = run_process(self.job, cmd, stdin or '', timeout, user)
+        if why == 'cancelled':
+            raise ActionError('Cancelled', code='cancelled')
+        if why == 'timeout':
+            return 124, out, (err + '\n' if err else '') + 'timed out after %d seconds' % timeout
+        return rc, out, err
+
+    def log(self, message):
+        log('[%s %s] %s' % (self.group, self.job.id, message))
+
+    def mark_changed(self, *groups):
+        self._daemon.mark_changed(groups or (self.group,))
+
+    def units(self):
+        return self._daemon.registry.units()
+
+
+class Daemon(object):
+
+    def __init__(self, registry=None, activated=False, idle_exit=IDLE_EXIT):
+        self.registry = registry or Registry()
+        self.activated = activated
+        self.idle_exit = idle_exit
+        self.started = now()
+        self.jobs = OrderedDict()
+        self.jobs_lock = threading.Lock()
+        self.entries = deque(maxlen=KEEP_LOG)
+        self.slots = threading.BoundedSemaphore(MAX_RUNNING)
+        self.group_locks = {}
+        self.last_activity = now()
+        self.server = None
+        self.restore()
+
+    # ---- bookkeeping ----------------------------------------------------------------
+
+    def touch(self):
+        self.last_activity = now()
+
+    def busy(self):
+        with self.jobs_lock:
+            return any(not job.finished_state for job in self.jobs.values())
+
+    def group_lock(self, name):
+        with self.jobs_lock:
+            return self.group_locks.setdefault(name, threading.Lock())
+
+    def remember(self, job):
+        with self.jobs_lock:
+            self.jobs[job.id] = job
+            finished = [key for key, value in self.jobs.items() if value.finished_state]
+            for key in finished[:max(0, len(finished) - KEEP_JOBS)]:
+                del self.jobs[key]
+
+    def job(self, job_id):
+        with self.jobs_lock:
+            return self.jobs.get(job_id)
+
+    def mark_changed(self, groups):
+        folder = os.path.join(RUN_DIR, 'changed')
+        try:
+            os.makedirs(folder, mode=0o755, exist_ok=True)
+            os.chmod(folder, 0o755)
+            for name in groups:
+                if name and RE_GROUP.match(name):
+                    path = os.path.join(folder, name)
+                    with open(path, 'w') as handle:
+                        handle.write('%.3f\n' % now())
+                    os.chmod(path, 0o644)
+        except OSError as error:
+            log('could not mark %s changed: %s' % (', '.join(groups), error))
+
+    def persist(self):
+        """Finished async jobs survive an idle exit, so a client can still ask about one."""
+        with self.jobs_lock:
+            data = [job.public() for job in self.jobs.values() if job.run_async and job.finished_state]
+        try:
+            os.makedirs(RUN_DIR, mode=0o755, exist_ok=True)
+            path = os.path.join(RUN_DIR, 'jobs.json')
+            tmp = path + '.tmp'
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(data[-KEEP_JOBS:], handle)
+            os.replace(tmp, path)
+        except OSError as error:
+            log('could not keep the job list: %s' % error)
+
+    def restore(self):
+        try:
+            with open(os.path.join(RUN_DIR, 'jobs.json'), 'r', encoding='utf-8') as handle:
+                for data in json.load(handle):
+                    job = Job.restore(data)
+                    if RE_JOB.match(job.id):
+                        self.jobs[job.id] = job
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def record(self, job):
+        entry = {'ts': job.finished, 'job': job.id, 'group': job.group, 'action': job.action,
+                 'state': job.state, 'ms': int(((job.finished or now()) - (job.started or job.created)) * 1000),
+                 'uid': job.peer}
+        if job.state != 'done':
+            entry.update(error=job.error, code=job.code)
+            if job.stderr:
+                entry['stderr'] = job.stderr[-2000:]
+        self.entries.append(entry)
+        # the journal gets what matters; a folder polling its list every few seconds does not
+        if job.state != 'done' or job.changes or job.run_async or entry['ms'] > 2000:
+            log('%s %s.%s %s %dms%s' % (job.id, job.group, job.action, job.state, entry['ms'],
+                                        (': ' + job.error) if job.state != 'done' else ''))
+
+    # ---- running actions --------------------------------------------------------------
+
+    def submit(self, group_name, action, payload, run_async=None, peer=None):
+        groups = self.registry.current()
+        group = groups.get(group_name)
+        if group is None:
+            raise ActionError('Unknown action group "%s"' % group_name, code='not_found')
+        spec = group.spec(action)
+        if spec is None:
+            raise ActionError('The %s group has no action "%s"' % (group_name, action), code='not_found')
+        if not isinstance(payload, dict):
+            raise ActionError('The payload must be a JSON object', code='invalid')
+        job = Job(group_name, action, spec, spec.run_async if run_async is None else run_async, peer)
+        self.remember(job)
+        self.touch()
+        thread = threading.Thread(target=self.run_job, args=(job, group, spec, payload),
+                                  name='job-%s' % job.id, daemon=True)
+        thread.start()
+        return job
+
+    def run_job(self, job, group, spec, payload):
+        lock = self.group_lock(group.name) if spec.lock else None
+        reply, error = None, None
+        acquired_slot = acquired_lock = False
+        try:
+            while not job.cancel_event.is_set():
+                if self.slots.acquire(timeout=0.5):
+                    acquired_slot = True
+                    break
+            while acquired_slot and lock and not job.cancel_event.is_set():
+                if lock.acquire(timeout=0.5):
+                    acquired_lock = True
+                    break
+            if job.cancel_event.is_set():
+                raise ActionError('Cancelled before it started', code='cancelled')
+            job.state = 'running'
+            job.started = now()
+            if group.kind == 'exec':
+                reply = self.run_exec(job, group, spec, payload)
+            else:
+                reply = self.run_module(job, group, spec, payload)
+        except ActionError as exc:
+            error = exc
+        except Exception as exc:  # report, never take the daemon down
+            error = ActionError('Internal error: %s' % exc, code='internal')
+            job.stderr = traceback.format_exc()
+            log(job.stderr)
+        finally:
+            if acquired_lock:
+                lock.release()
+            if acquired_slot:
+                self.slots.release()
+        self.finish(job, group, spec, reply, error)
+
+    def run_exec(self, job, group, spec, payload):
+        if not trusted(group.path):
+            raise ActionError('%s must be owned by root and not writable by others' % group.path,
+                              code='internal')
+        rc, out, err, why = run_process(job, [group.path, spec.name], json.dumps(payload),
+                                        spec.timeout, group.user, progress=True)
+        job.stderr = err
+        if why == 'cancelled':
+            raise ActionError('Cancelled', code='cancelled')
+        if why == 'timeout':
+            raise ActionError('%s timed out after %d seconds' % (spec.title or spec.name, spec.timeout),
+                              code='timeout')
+        try:
+            reply = json.loads(out)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict):
+            raise ActionError(last_line(err, 'The %s helper failed (code %s)' % (group.name, rc)),
+                              code='failed')
+        if not reply.get('ok'):
+            extra = dict((k, v) for k, v in reply.items() if k not in ('ok', 'error', 'code'))
+            raise ActionError(reply.get('error') or 'Unknown error', code=reply.get('code') or 'failed', **extra)
+        return reply
+
+    def run_module(self, job, group, spec, payload):
+        handler = group.module.ACTIONS[spec.name]
+        context = Context(self, group, job)
+        box = {}
+
+        def target():
+            try:
+                box['reply'] = handler(payload, context)
+            except BaseException as exc:  # handed to the job thread
+                box['error'] = exc
+                box['trace'] = traceback.format_exc()
+
+        worker = threading.Thread(target=target, name='job-%s-module' % job.id, daemon=True)
+        worker.start()
+        worker.join(spec.timeout)
+        if worker.is_alive():
+            job.cancel_event.set()  # its commands get killed; the thread ends on its own
+            raise ActionError('%s timed out after %d seconds' % (spec.title or spec.name, spec.timeout),
+                              code='timeout')
+        if 'error' in box:
+            if isinstance(box['error'], ActionError):
+                raise box['error']
+            job.stderr = box.get('trace', '')
+            raise ActionError('Internal error: %s' % box['error'], code='internal')
+        reply = box.get('reply')
+        if reply is None:
+            reply = {}
+        if not isinstance(reply, dict):
+            raise ActionError('%s.%s returned %s, not an object' % (group.name, spec.name, type(reply).__name__),
+                              code='internal')
+        return reply
+
+    def finish(self, job, group, spec, reply, error):
+        if error is not None:
+            job.result = dict(getattr(error, 'extra', {}) or {})
+            job.error = str(error)
+            job.code = getattr(error, 'code', 'failed')
+            job.state = {'cancelled': 'cancelled', 'timeout': 'timeout'}.get(job.code, 'failed')
+        else:
+            reply = dict(reply)
+            reply.pop('ok', None)
+            job.result = reply
+            job.state = 'done'
+            job.progress = 100 if job.progress is not None else None
+        job.finished = now()
+        self.record(job)
+        if spec.changes:
+            self.mark_changed([group.name])
+        job.done_event.set()
+        self.touch()
+        if job.run_async:
+            if job.detached or now() - job.last_seen > FORGOTTEN_AFTER:
+                self.notify(job, group)
+            self.persist()
+
+    def notify(self, job, group):
+        """Tells the user in Kodi how a job nobody watches any more ended."""
+        if not os.access(OSMC_NOTIFY, os.X_OK):
+            return
+        heading = group.notify.get('heading') or group.description or group.name
+        title = job.title or job.action
+        if job.state == 'done':
+            message = (job.result or {}).get('message') or '%s: done' % title
+            icon = group.notify.get('icon') if os.path.isfile(group.notify.get('icon', '')) else 'info'
+        else:
+            message = '%s: %s' % (title, job.error or job.state)
+            icon = 'error'
+        run_process(None, [OSMC_NOTIFY, '--heading', heading, '--icon', icon, '--source', 'osmc-actiond',
+                           '--id', 'actiond-%s' % job.id, '--ttl', '600', '--time-ms', '8000', message],
+                    timeout=10)
+
+    def cancel(self, job):
+        job.cancel_event.set()
+        for proc in list(job.procs):
+            threading.Thread(target=kill_tree, args=(proc,), daemon=True).start()
+
+    # ---- what the HTTP side asks --------------------------------------------------------
+
+    def status(self):
+        groups = self.registry.current()
+        with self.jobs_lock:
+            states = [job.state for job in self.jobs.values()]
+        return {'version': VERSION, 'uptime': int(now() - self.started), 'activated': self.activated,
+                'groups': [groups[name].public() for name in sorted(groups)],
+                'errors': list(self.registry.errors),
+                'jobs': {'running': states.count('running'), 'queued': states.count('queued')}}
+
+    def recent_jobs(self):
+        with self.jobs_lock:
+            return [job.public(with_result=False) for job in reversed(list(self.jobs.values()))]
+
+    def logs(self, lines=100, group=None):
+        entries = [e for e in self.entries if not group or e.get('group') == group]
+        return entries[-max(1, min(lines, KEEP_LOG)):]
+
+    # ---- idle exit --------------------------------------------------------------------
+
+    def watch_idle(self):
+        while True:
+            time.sleep(5)
+            if self.idle_exit and self.activated and not self.busy() and \
+                    now() - self.last_activity > self.idle_exit:
+                log('idle for %d seconds, exiting (systemd starts me again when asked)' % self.idle_exit)
+                self.persist()
+                if self.server:
+                    self.server.shutdown()
+                return
+
+
+# --------------------------------------------------------------------------- HTTP over the socket
+
+def allowed_uids():
+    uids = {0}
+    try:
+        group = grp.getgrnam(CLIENT_GROUP)
+    except KeyError:
+        return uids
+    for entry in pwd.getpwall():
+        if entry.pw_gid == group.gr_gid or entry.pw_name in group.gr_mem:
+            uids.add(entry.pw_uid)
+    return uids
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+    server_version = 'osmc-actiond/' + VERSION
+    backend = None  # the Daemon, set on a subclass by serve()
+
+    def address_string(self):
+        return 'uid %s' % (self.peer[1] if getattr(self, 'peer', None) else '?')
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def peer_credentials(self):
+        try:
+            raw = self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+            return struct.unpack('3i', raw)  # pid, uid, gid
+        except (OSError, AttributeError, struct.error):
+            return None
+
+    def send_json(self, status, data):
+        body = json.dumps(data).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def fail(self, status, message, code):
+        self.send_json(status, {'ok': False, 'error': message, 'code': code})
+
+    def read_payload(self):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            raise ActionError('Bad Content-Length', code='invalid')
+        if length > MAX_BODY:
+            raise ActionError('The request is too large', code='invalid')
+        raw = self.rfile.read(length) if length else b''
+        if not raw.strip():
+            return {}
+        try:
+            return json.loads(raw.decode('utf-8'))
+        except ValueError as error:
+            raise ActionError('Invalid JSON: %s' % error, code='invalid')
+
+    def do_GET(self):
+        self.dispatch('GET')
+
+    def do_POST(self):
+        self.dispatch('POST')
+
+    def dispatch(self, method):
+        daemon = self.backend
+        self.peer = self.peer_credentials()
+        if self.peer is None or self.peer[1] not in allowed_uids():
+            self.fail(403, 'Only root and the %s group may use osmc-actiond' % CLIENT_GROUP, 'forbidden')
+            return
+        daemon.touch()
+        url = urlsplit(self.path)
+        query = dict(parse_qsl(url.query))
+        parts = [part for part in url.path.split('/') if part]
+        try:
+            if parts[:1] != ['v1']:
+                raise ActionError('Unknown path %s' % url.path, code='not_found')
+            parts = parts[1:]
+            if method == 'GET' and parts == ['status']:
+                self.send_json(200, dict(daemon.status(), ok=True))
+            elif method == 'POST' and len(parts) == 3 and parts[0] == 'action':
+                self.action(parts[1], parts[2], query)
+            elif method == 'GET' and parts == ['jobs']:
+                self.send_json(200, {'ok': True, 'jobs': daemon.recent_jobs()})
+            elif len(parts) >= 2 and parts[0] == 'jobs':
+                self.job_request(method, parts[1], parts[2:])
+            elif method == 'GET' and parts == ['logs']:
+                try:
+                    lines = int(query.get('lines', 100))
+                except ValueError:
+                    lines = 100
+                self.send_json(200, {'ok': True, 'entries': daemon.logs(lines, query.get('group'))})
+            else:
+                raise ActionError('Unknown request %s %s' % (method, url.path), code='not_found')
+        except ActionError as error:
+            status = {'not_found': 404, 'invalid': 400}.get(error.code, 500)
+            self.fail(status, str(error), error.code)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as error:
+            log(traceback.format_exc())
+            try:
+                self.fail(500, 'Internal error: %s' % error, 'internal')
+            except OSError:
+                pass
+
+    def action(self, group, action, query):
+        payload = self.read_payload()
+        run_async = None
+        if 'async' in query:
+            run_async = query['async'] in ('1', 'true', 'yes')
+        job = self.backend.submit(group, action, payload, run_async, self.peer[1])
+        if job.run_async:
+            self.send_json(202, {'ok': True, 'job': job.public()})
+            return
+        if job.done_event.wait(job.timeout * 2 + 30):
+            self.send_json(200, job.reply())
+        else:
+            # still queued behind other work: hand over the job, the client polls it
+            job.run_async = True
+            self.send_json(202, {'ok': True, 'job': job.public()})
+
+    def job_request(self, method, job_id, rest):
+        job = self.backend.job(job_id) if RE_JOB.match(job_id) else None
+        if job is None:
+            raise ActionError('No job %s (it may have finished long ago)' % job_id, code='not_found')
+        if method == 'GET' and not rest:
+            job.last_seen = now()
+            self.send_json(200, {'ok': True, 'job': job.public()})
+        elif method == 'POST' and rest == ['cancel']:
+            if not job.finished_state:
+                self.backend.cancel(job)
+            self.send_json(200, {'ok': True, 'job': job.public()})
+        elif method == 'POST' and rest == ['detach']:
+            job.detached = True
+            self.send_json(200, {'ok': True, 'job': job.public()})
+        else:
+            raise ActionError('Unknown job request', code='not_found')
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def listening_socket(path):
+    """The socket systemd passed (socket activation), or one made here. (socket, activated)"""
+    if os.environ.get('LISTEN_PID') == str(os.getpid()) and int(os.environ.get('LISTEN_FDS', '0') or 0) >= 1:
+        return socket.socket(fileno=3), True
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    mode = int(os.environ.get('OSMC_ACTIOND_SOCKET_MODE', '660'), 8)
+    try:
+        os.chown(path, 0, grp.getgrnam(CLIENT_GROUP).gr_gid)
+    except (KeyError, PermissionError):
+        pass
+    os.chmod(path, mode)
+    sock.listen(16)
+    return sock, False
+
+
+def build_server(path=SOCKET_PATH, idle_exit=IDLE_EXIT, registry=None):
+    """(server, daemon), listening but not serving yet."""
+    sock, activated = listening_socket(path)
+    daemon = Daemon(registry, activated=activated, idle_exit=idle_exit)
+    handler = type('BoundHandler', (Handler,), {'backend': daemon})
+    server = Server(path, handler, bind_and_activate=False)
+    server.socket.close()
+    server.socket = sock
+    daemon.server = server
+    return server, daemon
+
+
+def serve(path=SOCKET_PATH, idle_exit=IDLE_EXIT, registry=None):
+    server, daemon = build_server(path, idle_exit, registry)
+    threading.Thread(target=daemon.watch_idle, name='idle', daemon=True).start()
+
+    def stop(signum, frame):
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    log('osmc-actiond %s listening on %s%s' % (VERSION, server.socket.getsockname() or path,
+                                              ' (socket activated)' if daemon.activated else ''))
+    daemon.registry.current()
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        for job in list(daemon.jobs.values()):
+            if not job.finished_state:
+                daemon.cancel(job)
+        daemon.persist()
+        if not daemon.activated:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return 0
+
+
+def check_files(paths):
+    """--check: validates group files (build time); exit 1 if any is refused."""
+    failed = 0
+    for path in paths:
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                group = Group(json.load(handle), path)
+            print('%s: group "%s" (%s, actions: %s)' % (path, group.name, group.kind,
+                                                       ', '.join(sorted(group.specs)) or '-'))
+        except Exception as error:
+            print('%s: %s' % (path, error))
+            failed = 1
+    return failed
+
+
+def main(argv):
+    if len(argv) > 1 and argv[1] in ('-h', '--help'):
+        print(__doc__)
+        return 0
+    if len(argv) > 1 and argv[1] == '--version':
+        print(VERSION)
+        return 0
+    if len(argv) > 1 and argv[1] == '--check':
+        return check_files(argv[2:])
+    if os.geteuid() != 0 and TRUSTED_UID == 0:
+        sys.stderr.write('osmc-actiond must run as root (it is started by osmc-actiond.socket)\n')
+        return 1
+    idle = IDLE_EXIT
+    if len(argv) > 2 and argv[1] == '--idle-exit':
+        idle = int(argv[2])
+    return serve(idle_exit=idle)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

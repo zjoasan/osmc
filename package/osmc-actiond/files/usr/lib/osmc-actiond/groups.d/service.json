@@ -1,0 +1,6 @@
+{
+    "name": "service",
+    "description": "OSMC apps",
+    "module": "/usr/lib/osmc-actiond/groups/service.py",
+    "notify": {"heading": "OSMC"}
+}

@@ -8,5 +8,6 @@
     See LICENSES/GPL-2.0-or-later for more information.
 """
 
-__all__ = ['cli_remote', 'grablogs', 'osmc_comms', 'osmc_language', 'osmc_logging',
-           'osmc_scheduler', 'osmc_setting']
+__all__ = ['cli_remote', 'grablogs', 'osmc_actions', 'osmc_comms', 'osmc_editor', 'osmc_folder',
+           'osmc_language', 'osmc_logging',
+           'osmc_scheduler', 'osmc_setting', 'osmc_ui', 'osmc_watcher']

@@ -25,6 +25,11 @@ for addon in script.module.osmcsetting.vpn script.osmc.vpntoggle; do
 		exit 1
 	fi
 done
+helper_version=$(sed -n "s/^VERSION = '\([^']*\)'.*/\1/p" files/usr/lib/nsvpn/osmcvpn-helper)
+if [ "$helper_version" != "$VERSION" ]; then
+	echo "version mismatch: control=$VERSION osmcvpn-helper=$helper_version" >&2
+	exit 1
+fi
 app_version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' app.json)
 if [ "$app_version" != "$VERSION" ]; then
 	echo "version mismatch: control=$VERSION app.json=$app_version" >&2
@@ -45,7 +50,8 @@ for script in files/DEBIAN/preinst files/DEBIAN/postinst files/DEBIAN/prerm file
 	files/usr/sbin/nsvpn-exec files/usr/lib/nsvpn/openvpn-dns; do
 	sh -n "$script"
 done
-if command -v visudo >/dev/null; then visudo -cqf files/etc/sudoers.d/nsvpn; fi
+python3 -c 'import json, sys; json.load(open(sys.argv[1]))' files/usr/lib/osmc-actiond/groups.d/vpn.json
+python3 -B tests/test_vpn_myosmc.py >/dev/null 2>&1 || { python3 -B tests/test_vpn_myosmc.py; exit 1; }
 
 # build from a copy: root-owned, with the modes the device needs; the source tree stays as it is
 STAGE=$(mktemp -d)
@@ -58,7 +64,6 @@ find "$ROOT" -type f -exec chmod 0644 {} +
 chmod 0755 "$ROOT"/DEBIAN/preinst "$ROOT"/DEBIAN/postinst "$ROOT"/DEBIAN/prerm "$ROOT"/DEBIAN/postrm \
 	"$ROOT"/usr/lib/nsvpn/nsvpnctl "$ROOT"/usr/lib/nsvpn/osmcvpn-helper "$ROOT"/usr/lib/nsvpn/openvpn-dns \
 	"$ROOT"/usr/lib/nsvpn/nsvpn-monitor "$ROOT"/usr/sbin/nsvpn-exec
-chmod 0440 "$ROOT/etc/sudoers.d/nsvpn"
 ln -s ../lib/nsvpn/nsvpnctl "$ROOT/usr/sbin/nsvpnctl"
 install -m 0644 README.md "$ROOT/usr/share/doc/$PKG/README.md"
 chown -R root:root "$ROOT"

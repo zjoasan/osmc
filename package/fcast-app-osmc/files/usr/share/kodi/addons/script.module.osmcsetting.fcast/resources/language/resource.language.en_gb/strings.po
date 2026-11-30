@@ -1,0 +1,105 @@
+# Kodi Media Center language file
+# Addon Name: FCast
+# Addon id: script.module.osmcsetting.fcast
+# Addon Provider: OSMC
+msgid ""
+msgstr ""
+"Project-Id-Version: My OSMC FCast\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: English\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en_gb\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgctxt "#32000"
+msgid "FCast"
+msgstr ""
+
+msgctxt "#32001"
+msgid "Cast videos, music and pictures from your phone (CastLab, Grayjay) to this device. Turn the receiver on or off."
+msgstr ""
+
+msgctxt "#32002"
+msgid "FCast receiver"
+msgstr ""
+
+msgctxt "#32003"
+msgid "On"
+msgstr ""
+
+msgctxt "#32004"
+msgid "Off"
+msgstr ""
+
+msgctxt "#32005"
+msgid "not listening"
+msgstr ""
+
+msgctxt "#32006"
+msgid "turns on when Kodi has started"
+msgstr ""
+
+msgctxt "#32007"
+msgid "Receiver settings…"
+msgstr ""
+
+msgctxt "#32008"
+msgid "The name phones show for this device, a notification when a phone connects, and whether playback stops when it disconnects."
+msgstr ""
+
+msgctxt "#32009"
+msgid "State"
+msgstr ""
+
+msgctxt "#32010"
+msgid "Listening"
+msgstr ""
+
+msgctxt "#32011"
+msgid "Announced on the network"
+msgstr ""
+
+msgctxt "#32012"
+msgid "Name on the network"
+msgstr ""
+
+msgctxt "#32013"
+msgid "Port"
+msgstr ""
+
+msgctxt "#32014"
+msgid "Yes"
+msgstr ""
+
+msgctxt "#32015"
+msgid "No"
+msgstr ""
+
+msgctxt "#32016"
+msgid "Select to turn FCast off. Phones then no longer see this device."
+msgstr ""
+
+msgctxt "#32017"
+msgid "Select to turn FCast on. Phones on this network (CastLab, Grayjay and other FCast senders) then find this device and can play their videos, music and pictures here."
+msgstr ""
+
+msgctxt "#32018"
+msgid "Running, but not listening on the port: is another program using it? The Kodi log says more."
+msgstr ""
+
+msgctxt "#32019"
+msgid "avahi-daemon is not installed: phones cannot find this device by themselves, enter its address in the sender."
+msgstr ""
+
+msgctxt "#32020"
+msgid "Turning FCast on…"
+msgstr ""
+
+msgctxt "#32021"
+msgid "Turning FCast off…"
+msgstr ""

@@ -3,10 +3,10 @@
         {
             "id": "fcast-app-osmc",
             "name": "FCast",
-            "shortdesc": "FCast listener for OSMC Vero",
-            "longdesc": "This package installs a FCast listener on your device which can recive audio/video/pictures to from android, browser and computer. Will only allow local area network.",
+            "shortdesc": "Cast videos, music and pictures from your phone to OSMC",
+            "longdesc": "Installs an FCast receiver: senders such as CastLab or Grayjay find this device on your local network and play the videos, music and pictures on your phone here, with full hardware decoding. Turn it on and off in My OSMC > FCast. Only reachable from your local network.",
             "maintained-by": "OSMC",
-            "version": "1.1",
+            "version": "0.1.2",
             "lastupdated": "2026-11-29",
             "iconurl": "NA",
             "iconhash": "NA"

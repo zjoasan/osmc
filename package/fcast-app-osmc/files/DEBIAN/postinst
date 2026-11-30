@@ -1,40 +1,41 @@
 #!/bin/sh
-# Environment overrides:
-#   FCAST_KODI_USER=osmc          user that runs Kodi
-#   FCAST_KODI_SERVICE=mediacenter systemd unit that runs Kodi
-#   FCAST_NO_KODI_RESTART=1        never stop/start Kodi from this script
 set -e
 
-ADDON_ID="service.fcast.receiver"
-SHARE="/usr/share/fcast-app-osmc"
-ADDON_SRC="$SHARE/addon/$ADDON_ID"
-AVAHI_SRC="$SHARE/avahi/fcast-osmc.service"
-AVAHI_DST="/etc/avahi/services/fcast-osmc.service"
+RECEIVER_ID="service.fcast.receiver"
+MODULE_ID="script.module.osmcsetting.fcast"
 CTL="/usr/bin/osmc-addon-ctl"
-KODI_USER="${FCAST_KODI_USER:-osmc}"
-KODI_SERVICE="${FCAST_KODI_SERVICE:-mediacenter}"
+KODI_USER="osmc"
+AVAHI_SRC="/usr/share/fcast-app-osmc/avahi/fcast-osmc.service"
+AVAHI_DST="/etc/avahi/services/fcast-osmc.service"
+OLD_SRC="/usr/share/fcast-app-osmc/addon/$RECEIVER_ID"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
 
 log() { echo "fcast-app-osmc: $*"; }
-as_kodi() { runuser -u "$KODI_USER" -- "$@"; }
-kodi_active() { systemctl is-active --quiet "$KODI_SERVICE" 2>/dev/null; }
-db_status() { rc=0; as_kodi "$CTL" status "$ADDON_ID" >/dev/null 2>&1 || rc=$?; echo "$rc"; }
 
-link_addon() {
-    KODI_HOME=$(getent passwd "$KODI_USER" | cut -d: -f6)
-    KODI_GROUP=$(id -gn "$KODI_USER")
-    for d in "$KODI_HOME/.kodi" "$KODI_HOME/.kodi/addons"; do
-        if [ ! -d "$d" ]; then
-            mkdir "$d"
-            chown "$KODI_USER:$KODI_GROUP" "$d"
-        fi
-    done
-    target="$KODI_HOME/.kodi/addons/$ADDON_ID"
-    if [ -e "$target" ] && [ ! -L "$target" ]; then
-        mv "$target" "$target.pre-fcast-app-osmc.$(date +%s)"
-        log "moved an existing copy of $ADDON_ID aside"
+remove_old_link() {
+    # up to 0.1.1 the add-on was a symlink in ~osmc/.kodi/addons to /usr/share/fcast-app-osmc;
+    # it lives in /usr/share/kodi/addons now, where Kodi finds it under the same id
+    home=$(getent passwd "$KODI_USER" | cut -d: -f6) || return 0
+    [ -n "$home" ] || return 0
+    link="$home/.kodi/addons/$RECEIVER_ID"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$OLD_SRC" ]; then
+        rm -f "$link"
+        log "removed the old add-on link $link"
     fi
-    ln -sfn "$ADDON_SRC" "$target"
-    chown -h "$KODI_USER:$KODI_GROUP" "$target"
+}
+
+kodi_addon() {  # kodi_addon register|update <id>
+    if [ ! -x "$CTL" ]; then
+        log "osmc-addon-ctl is missing: enable $2 in Kodi > Add-ons > My add-ons"
+        return 0
+    fi
+    # exit code 4 (queued until Kodi runs) is a normal outcome during an install
+    if [ "$1" = register ]; then
+        "$CTL" register --enable "$2" || true
+    else
+        "$CTL" update "$2" || true
+    fi
 }
 
 publish_mdns() {
@@ -42,52 +43,30 @@ publish_mdns() {
         install -m 0644 "$AVAHI_SRC" "$AVAHI_DST"
         systemctl reload avahi-daemon 2>/dev/null || true   # avahi also watches the directory
     else
-        log "/etc/avahi/services missing; senders must connect by IP (port 46899)"
+        log "/etc/avahi/services missing; senders must connect by address (port 46899)"
     fi
 }
 
-enable_addon() {
-    rc=$(db_status)
-    if [ "$rc" = 0 ]; then
-        # Already enabled (package upgrade): restart the service add-on in place.
-        if kodi_active; then
-            if as_kodi "$CTL" reload "$ADDON_ID" >/dev/null 2>&1; then
-                log "reloaded $ADDON_ID in the running Kodi"
-            else
-                log "restart Kodi to load the new add-on version"
-            fi
-        fi
-        return 0
-    fi
-
-    if [ -n "${FCAST_NO_KODI_RESTART:-}" ] && kodi_active; then
-        log "FCAST_NO_KODI_RESTART set. To finish: systemctl stop $KODI_SERVICE;" \
-            "runuser -u $KODI_USER -- $CTL enable $ADDON_ID; systemctl restart $KODI_SERVICE"
-        return 0
-    fi
-
-    was_active=0
-    if kodi_active; then was_active=1; fi
-    if [ "$was_active" = 1 ]; then
-        log "stopping Kodi briefly to enable the add-on"
-        systemctl stop "$KODI_SERVICE"
-    fi
-    if as_kodi "$CTL" enable "$ADDON_ID"; then
-        log "add-on enabled"
-    else
-        log "could not enable the add-on; enable it in Kodi > Add-ons > My add-ons > Services"
-    fi
-    if [ "$was_active" = 1 ]; then
-        systemctl start "$KODI_SERVICE" || true
-    fi
+refresh_my_osmc() {
+    [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ] || return 0
+    timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
 }
 
 case "$1" in
     configure)
-        publish_mdns
-        if link_addon; then
-            enable_addon
+        remove_old_link
+        if [ -z "$2" ] || dpkg --compare-versions "$2" lt "0.1.2"; then
+            # a fresh install, or the first one with My OSMC > FCast: FCast is on
+            kodi_addon register "$RECEIVER_ID"
+            kodi_addon register "$MODULE_ID"
+            publish_mdns
+        else
+            # an upgrade keeps the user's on/off choice (My OSMC > FCast)
+            kodi_addon update "$RECEIVER_ID"
+            kodi_addon update "$MODULE_ID"
+            if [ -f "$AVAHI_DST" ]; then publish_mdns; fi
         fi
+        refresh_my_osmc
         ;;
 esac
 

@@ -6,7 +6,7 @@ One package, installed from **My OSMC > App Store** (or `sudo apt install nsvpn-
 |---|---|---|
 | `script.module.osmcsetting.vpn` | **My OSMC > VPN** | OpenVPN, WireGuard and Routing folders: create, check, connect, edit and delete profiles and VPN namespaces |
 | `script.osmc.vpntoggle` | **Programs > VPN on/off** | One click: disconnects if a VPN is up, else connects the profile or namespace used last |
-| `osmcvpn-helper`, `nsvpnctl` | `/usr/lib/nsvpn` | The root helper the module runs with `sudo -n`, and the namespace routing |
+| `osmcvpn-helper`, `nsvpnctl` | `/usr/lib/nsvpn` | The root helper (run by osmc-actiond, action group `vpn`) and the namespace routing |
 | `nsvpn-monitor` | `nsvpn-monitor.service` | Reports VPN changes in Kodi through `osmc-notify` |
 
 It depends on `openvpn` and `wireguard-tools`. WireGuard's kernel support comes with the OSMC kernel; the
@@ -17,6 +17,15 @@ The add-ons ship unpacked in `/usr/share/kodi/addons` and are registered and ena
 `script.module.osmcsetting.*` add-on with a `<package>/osmc/osmc_setting.py`, see
 `service.osmc.settings/resources/lib/osmcsettings/extra_modules.py`) and lists **VPN** after its own
 modules. The postinst sends `refresh_modules` to My OSMC, so the icon appears without restarting Kodi.
+
+## On the app.osmc core
+
+| Core part | Used for |
+|---|---|
+| `osmc-actiond` | runs the root helper (group `vpn`): timeouts, captured output, JSON replies, and jobs for the slow actions (connect, start, stop or delete a VPN namespace) that keep running while Kodi goes on |
+| `osmccommon` (mediacenter-addon-osmc) | the folder, the folder watcher, the profile editor's loop and the dialogs; `osmcvpn` keeps only what is the VPN's own |
+| `osmc-addon-ctl` | registers, enables, updates and removes the two add-ons from the package scripts |
+| `osmc-notify` | nsvpn-monitor's notifications, and osmc-actiond's when a background job ends |
 
 ## Using it
 
@@ -77,7 +86,8 @@ with `osmc-notify`, which My OSMC shows in Kodi:
 
 For a VPN namespace without contact the message says whether its traffic is **blocked** (Block when the
 VPN is down) or **goes direct** meanwhile. Changes made from My OSMC or VPN on/off are reported by them,
-so the monitor stays quiet about those. Notifications Kodi has not shown within 10 minutes are dropped.
+so the monitor stays quiet about those. One left running in the background (Cancel in the progress
+dialog) is reported by osmc-actiond when it ends, through `osmc-notify` as well. Notifications Kodi has not shown within 10 minutes are dropped.
 
 Choose what is shown in `/etc/default/nsvpn-monitor`: `NOTIFY=all` (default), `problems` or `none`, then
 `sudo systemctl restart nsvpn-monitor`.
@@ -101,7 +111,9 @@ Choose what is shown in `/etc/default/nsvpn-monitor`: `NOTIFY=all` (default), `p
 
 `/etc/osmc-vpn/` also holds `dns.sh` (sets and restores the VPN's DNS servers), `profiles.json` (names
 and units, no secrets, world-readable) and `last.json` (the profile or namespace used last).
-`/etc/sudoers.d/nsvpn` lets the `osmc` user run `/usr/lib/nsvpn/osmcvpn-helper` and nothing else.
+`/usr/lib/osmc-actiond/groups.d/vpn.json` lets osmc-actiond run `/usr/lib/nsvpn/osmcvpn-helper` for root and
+the osmc group, with exactly the helper's actions. There is no sudoers file any more: 1.3.0 removes 1.2.0's
+`/etc/sudoers.d/nsvpn` on upgrade (kept as `nsvpn.dpkg-bak`, which sudo ignores, if it had been edited).
 
 Removing the package stops the VPN namespaces and the monitor and removes the add-ons. Profiles stay in
 place, also on purge.
@@ -134,9 +146,15 @@ the packaged ones. Profiles and namespaces are kept.
 
 `make` in `package/nsvpn-app-osmc` (as root, like the other OSMC packages) checks that the versions in
 `files/DEBIAN/control`, both `addon.xml` files and `app.json` agree, syntax-checks the Python, shell, XML
-and sudoers files, and builds `nsvpn-app-osmc.deb` plus `vero5-nsvpn-app-osmc.json` for the App Store.
+files and the osmc-actiond group file, runs `tests/test_vpn_myosmc.py`, and builds `nsvpn-app-osmc.deb` plus
+`vero5-nsvpn-app-osmc.json` for the App Store.
 
 ## Tests
 
-The tests live in the nsvpn project (`tests/test_vpn_module.py`, `tests/test_helper_routing.py`) and
-need neither root nor Kodi.
+`tests/test_vpn_myosmc.py` (in this package, run by the build and by `make test`) runs the My OSMC module
+and VPN on/off on a fake Kodi against the real osmc-actiond and a stand-in helper, and checks that the
+`vpn` group allows exactly the helper's actions. It needs the sibling packages `osmc-actiond` and
+`mediacenter-addon-osmc` in the tree, and neither root nor Kodi.
+
+The helper's own tests live in the nsvpn project (`tests/test_helper_routing.py`, and
+`tests/test_vpn_module.py` for the module as it was with `sudo`).

@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""
+    osmc-action - talk to osmc-actiond, the shared action backend of the OSMC apps.
+
+        osmc-action status                              groups, actions, running jobs
+        osmc-action call GROUP ACTION [PAYLOAD]         run an action, print its reply
+              --async          start it as a job and print the job (no waiting)
+              --wait           with --async: follow the job's progress until it ends
+              --timeout N      give up waiting after N seconds
+        osmc-action jobs                                recent jobs
+        osmc-action job ID [--wait]                     one job
+        osmc-action cancel ID
+        osmc-action logs [-n N] [--group GROUP]         what ran and how it ended
+
+    PAYLOAD is a JSON object ('{"unit": "myapp.service"}'), "-" to read one from
+    stdin, or key=value pairs (unit=myapp.service ids=[1,2]); a value that is valid
+    JSON is taken as such, anything else as text.
+
+    Exit codes: 0 ok, 1 the action failed, 2 bad usage, 3 the backend is not reachable,
+                4 the job is still running (--async without --wait, or --timeout passed)
+
+    SPDX-License-Identifier: GPL-2.0-or-later
+"""
+
+import argparse
+import json
+import sys
+
+# runs as root: no __pycache__ next to packaged files (dpkg could not remove their folders)
+sys.dont_write_bytecode = True
+
+import osmc_actiond_client as actiond
+
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_UNAVAILABLE, EXIT_RUNNING = 0, 1, 2, 3, 4
+
+
+def parse_payload(items):
+    if not items:
+        return {}
+    if len(items) == 1 and items[0] == '-':
+        return json.load(sys.stdin)
+    if len(items) == 1 and items[0].lstrip().startswith('{'):
+        return json.loads(items[0])
+    payload = {}
+    for item in items:
+        if '=' not in item:
+            raise ValueError('"%s" is not key=value' % item)
+        key, value = item.split('=', 1)
+        try:
+            payload[key] = json.loads(value)
+        except ValueError:
+            payload[key] = value
+    return payload
+
+
+def show(data):
+    print(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def follow(job_id, timeout):
+    last = [None]
+
+    def progress(job):
+        line = '%s %s%s' % (job.get('state'), '%s%% ' % job['progress'] if job.get('progress') is not None else '',
+                            job.get('text') or '')
+        if line != last[0]:
+            sys.stderr.write(line.rstrip() + '\n')
+            last[0] = line
+        return True
+
+    return actiond.wait(job_id, timeout=timeout, on_progress=progress)
+
+
+def job_exit(job):
+    if not actiond.finished(job):
+        return EXIT_RUNNING
+    return EXIT_OK if job.get('state') == 'done' else EXIT_FAILED
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='osmc-action', description='Talk to osmc-actiond.',
+                                     formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    sub = parser.add_subparsers(dest='command')
+    sub.add_parser('status')
+    call = sub.add_parser('call')
+    call.add_argument('group')
+    call.add_argument('action')
+    call.add_argument('payload', nargs='*')
+    call.add_argument('--async', dest='run_async', action='store_true')
+    call.add_argument('--wait', action='store_true')
+    call.add_argument('--timeout', type=int, default=None)
+    sub.add_parser('jobs')
+    one = sub.add_parser('job')
+    one.add_argument('id')
+    one.add_argument('--wait', action='store_true')
+    one.add_argument('--timeout', type=int, default=None)
+    cancel = sub.add_parser('cancel')
+    cancel.add_argument('id')
+    logs = sub.add_parser('logs')
+    logs.add_argument('-n', '--lines', type=int, default=50)
+    logs.add_argument('--group')
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == 'status':
+            show(actiond.status())
+        elif args.command == 'call':
+            try:
+                payload = parse_payload(args.payload)
+            except ValueError as error:
+                sys.stderr.write('osmc-action: payload: %s\n' % error)
+                return EXIT_USAGE
+            if args.run_async:
+                job = actiond.submit(args.group, args.action, payload)
+                if args.wait:
+                    job = follow(job['id'], args.timeout)
+                show(job)
+                return job_exit(job)
+            show(actiond.call(args.group, args.action, payload, timeout=args.timeout))
+        elif args.command == 'jobs':
+            show(actiond.jobs())
+        elif args.command == 'job':
+            job = follow(args.id, args.timeout) if args.wait else actiond.job(args.id)
+            show(job)
+            return job_exit(job)
+        elif args.command == 'cancel':
+            show(actiond.cancel(args.id))
+        elif args.command == 'logs':
+            for entry in actiond.logs(args.lines, args.group):
+                print(json.dumps(entry, sort_keys=True, ensure_ascii=False))
+        else:
+            parser.print_help()
+            return EXIT_USAGE
+    except actiond.Unavailable as error:
+        sys.stderr.write('osmc-action: %s\n' % error)
+        return EXIT_UNAVAILABLE
+    except actiond.ActionError as error:
+        sys.stderr.write('osmc-action: %s (%s)\n' % (error, error.code))
+        if error.reply:
+            show(error.reply)
+        return EXIT_FAILED
+    return EXIT_OK
+
+
+if __name__ == '__main__':
+    sys.exit(main())

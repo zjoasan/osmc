@@ -16,8 +16,15 @@ i386:
 amd64:
 	sudo bash build.sh "amd64"
 
+test:
+	python3 -B tests/test_transmission.py
+
+# clean removes what "make install" of Transmission put into files/usr; the app's Kodi add-on
+# (usr/share/kodi) and its osmc-actiond group (usr/lib/transmission-app-osmc, usr/lib/osmc-actiond) stay
 clean:
 	sudo rm -f *.deb > /dev/null 2>&1
-	sudo rm -rf files/usr > /dev/null 2>&1
+	sudo find files/usr -mindepth 1 -maxdepth 1 ! -name share ! -name lib -exec rm -rf {} + > /dev/null 2>&1
+	sudo find files/usr/share -mindepth 1 -maxdepth 1 ! -name kodi -exec rm -rf {} + > /dev/null 2>&1
+	sudo find files/usr/lib -mindepth 1 -maxdepth 1 ! -name transmission-app-osmc ! -name osmc-actiond -exec rm -rf {} + > /dev/null 2>&1
 	sudo rm -f files/etc/osmc/apps.d/*transmission-app-osmc >/dev/null 2>&1
 	sudo rm -rf src/ >/dev/null 2>&1

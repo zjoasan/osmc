@@ -1,7 +1,17 @@
 #!/bin/bash
 
+MODULE_ID="script.module.osmcsetting.transmission"
+CTL="/usr/bin/osmc-addon-ctl"
+SETTINGS_SOCKET="/var/tmp/osmc.settings.sockfile"
+CALL_PARENT="/usr/share/kodi/addons/service.osmc.settings/resources/lib/osmcsettings/call_osmc_parent.py"
+
 if [ "$1" = "remove" ]; then
 	systemctl disable transmission.service >/dev/null 2>&1
 	systemctl stop transmission.service >/dev/null 2>&1
+	# stop the module cleanly before its files disappear; My OSMC drops its icon
+	if [ -x "$CTL" ]; then "$CTL" disable "$MODULE_ID" >/dev/null 2>&1 || true; fi
+	if [ -S "$SETTINGS_SOCKET" ] && [ -f "$CALL_PARENT" ]; then
+		timeout 10 python3 "$CALL_PARENT" refresh_modules >/dev/null 2>&1 || true
+	fi
 	exit 0
 fi

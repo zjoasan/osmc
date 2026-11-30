@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<addon id="script.module.osmcsetting.fcast" name="FCast" version="0.1.2" provider-name="OSMC">
+    <requires>
+        <import addon="xbmc.python" version="3.0.0"/>
+        <import addon="script.module.osmccommon" version="0.1.0"/>
+    </requires>
+
+    <!-- My OSMC finds this add-on as an extra module (service.osmc.settings, extra_modules.py):
+         it puts resources/lib on sys.path and imports osmcfcast.osmc.osmc_setting.
+         Turning FCast on and off goes through osmc-actiond (group "fcast"). -->
+    <extension point="xbmc.python.module" library="resources/lib/"/>
+
+    <extension point="xbmc.addon.metadata">
+        <summary lang="en_GB">Turn the FCast receiver on and off in My OSMC</summary>
+        <description lang="en_GB">My OSMC module for the FCast receiver: turn it on or off (the receiver and its announcement on the network together), see whether it is listening, and change its settings. Installed with the FCast app from the My OSMC App Store.</description>
+        <language>en</language>
+        <platform>linux</platform>
+        <license>GPL-2.0-or-later</license>
+        <source>https://osmc.tv</source>
+        <assets>
+            <icon>resources/media/icon.png</icon>
+        </assets>
+    </extension>
+</addon>

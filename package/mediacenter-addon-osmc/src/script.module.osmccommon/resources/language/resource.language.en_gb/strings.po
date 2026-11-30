@@ -63,3 +63,117 @@ msgstr ""
 msgctxt "#32013"
 msgid "Copy Failed"
 msgstr ""
+
+# shared texts of the My OSMC modules (osmc_ui, osmc_actions, osmc_editor)
+
+msgctxt "#32100"
+msgid "Yes"
+msgstr ""
+
+msgctxt "#32101"
+msgid "No"
+msgstr ""
+
+msgctxt "#32102"
+msgid "Not set"
+msgstr ""
+
+msgctxt "#32103"
+msgid "Required"
+msgstr ""
+
+msgctxt "#32104"
+msgid "Stored (unchanged)"
+msgstr ""
+
+msgctxt "#32105"
+msgid "Check"
+msgstr ""
+
+msgctxt "#32106"
+msgid "Store"
+msgstr ""
+
+msgctxt "#32107"
+msgid "Not checked yet."
+msgstr ""
+
+msgctxt "#32108"
+msgid "Check passed"
+msgstr ""
+
+msgctxt "#32109"
+msgid "Check failed"
+msgstr ""
+
+msgctxt "#32110"
+msgid "Fill in first: %s"
+msgstr ""
+
+msgctxt "#32111"
+msgid "These settings have not passed a check. Store them anyway?"
+msgstr ""
+
+msgctxt "#32112"
+msgid "Discard your changes?"
+msgstr ""
+
+msgctxt "#32113"
+msgid "Discard"
+msgstr ""
+
+msgctxt "#32114"
+msgid "Keep editing"
+msgstr ""
+
+msgctxt "#32115"
+msgid "Something went wrong"
+msgstr ""
+
+msgctxt "#32116"
+msgid "Stored"
+msgstr ""
+
+msgctxt "#32117"
+msgid "Working…"
+msgstr ""
+
+msgctxt "#32118"
+msgid "Cancel leaves it running in the background."
+msgstr ""
+
+msgctxt "#32119"
+msgid "Still running in the background. A notification tells you when it is done."
+msgstr ""
+
+msgctxt "#32120"
+msgid "Cancel"
+msgstr ""
+
+msgctxt "#32121"
+msgid "Done"
+msgstr ""
+
+msgctxt "#32122"
+msgid "Browse…"
+msgstr ""
+
+msgctxt "#32123"
+msgid "Type it in…"
+msgstr ""
+
+msgctxt "#32124"
+msgid "Tests the settings without changing anything."
+msgstr ""
+
+msgctxt "#32125"
+msgid "Saves the settings."
+msgstr ""
+
+msgctxt "#32126"
+msgid "Cancelled."
+msgstr ""
+
+msgctxt "#32127"
+msgid "Timed out."
+msgstr ""

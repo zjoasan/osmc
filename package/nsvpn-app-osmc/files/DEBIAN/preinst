@@ -1,5 +1,8 @@
 #!/bin/sh
 set -e
+
+# up to 1.2.0 Kodi ran the helper through sudo (/etc/sudoers.d/nsvpn); osmc-actiond runs it now
+dpkg-maintscript-helper rm_conffile /etc/sudoers.d/nsvpn 1.3.0~ -- "$@"
 # This variant needs a 4.x kernel (legacy iptables); kernels from 5.2 on get the nftables variant.
 if [ "$1" = "install" ] || [ "$1" = "upgrade" ]; then
     major=$(uname -r | cut -d. -f1)

@@ -6,7 +6,7 @@
             "shortdesc": "OpenVPN and WireGuard in My OSMC, with VPN routing per destination",
             "longdesc": "Adds VPN to My OSMC: create, test and connect OpenVPN and WireGuard profiles from your VPN provider's files, and send all traffic, or only chosen sites and addresses, through a VPN in its own network namespace with a kill switch. Adds VPN on/off to Programs, and tells you in Kodi when the VPN connects, drops or loses contact with its server.",
             "maintained-by": "OSMC",
-            "version": "1.2.0",
+            "version": "1.3.0",
             "lastupdated": "2026-11-29",
             "iconurl": "NA",
             "iconhash": "NA"

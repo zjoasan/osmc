@@ -1,0 +1,373 @@
+# Kodi Media Center language file
+# Addon Name: Transmission
+# Addon id: script.module.osmcsetting.transmission
+# Addon Provider: OSMC
+msgid ""
+msgstr ""
+"Project-Id-Version: My OSMC Transmission\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: English\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en_gb\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgctxt "#32000"
+msgid "Transmission"
+msgstr ""
+
+msgctxt "#32001"
+msgid "Watch, pause, add and remove torrents, and set Transmission's speed limits."
+msgstr ""
+
+msgctxt "#32002"
+msgid "Add torrent…"
+msgstr ""
+
+msgctxt "#32003"
+msgid "Add a torrent from a magnet link or from the web address of a .torrent file. Transmission saves it in its download folder."
+msgstr ""
+
+msgctxt "#32004"
+msgid "Magnet link or .torrent web address"
+msgstr ""
+
+msgctxt "#32005"
+msgid "Speed"
+msgstr ""
+
+msgctxt "#32006"
+msgid "Alternative speeds"
+msgstr ""
+
+msgctxt "#32007"
+msgid "All torrents"
+msgstr ""
+
+msgctxt "#32008"
+msgid "On"
+msgstr ""
+
+msgctxt "#32009"
+msgid "Off"
+msgstr ""
+
+msgctxt "#32010"
+msgid "no limit"
+msgstr ""
+
+msgctxt "#32011"
+msgid "Limits"
+msgstr ""
+
+msgctxt "#32012"
+msgid "Select to change Transmission's speed limits."
+msgstr ""
+
+msgctxt "#32013"
+msgid "Download folder"
+msgstr ""
+
+msgctxt "#32014"
+msgid "Free space"
+msgstr ""
+
+msgctxt "#32015"
+msgid "Version"
+msgstr ""
+
+msgctxt "#32016"
+msgid "%d downloading"
+msgstr ""
+
+msgctxt "#32017"
+msgid "%d seeding"
+msgstr ""
+
+msgctxt "#32018"
+msgid "%d paused"
+msgstr ""
+
+msgctxt "#32019"
+msgid "%d queued"
+msgstr ""
+
+msgctxt "#32020"
+msgid "%d with errors"
+msgstr ""
+
+msgctxt "#32021"
+msgid "No torrents yet"
+msgstr ""
+
+msgctxt "#32022"
+msgid "Start all"
+msgstr ""
+
+msgctxt "#32023"
+msgid "Stop all"
+msgstr ""
+
+msgctxt "#32024"
+msgid "Stop Transmission"
+msgstr ""
+
+msgctxt "#32025"
+msgid "Restart Transmission"
+msgstr ""
+
+msgctxt "#32026"
+msgid "Pause"
+msgstr ""
+
+msgctxt "#32027"
+msgid "Resume"
+msgstr ""
+
+msgctxt "#32028"
+msgid "Remove…"
+msgstr ""
+
+msgctxt "#32029"
+msgid "Remove and delete files…"
+msgstr ""
+
+msgctxt "#32030"
+msgid "Details"
+msgstr ""
+
+msgctxt "#32031"
+msgid "Remove \"%s\" from Transmission? Its downloaded files stay."
+msgstr ""
+
+msgctxt "#32032"
+msgid "Also delete the downloaded files of \"%s\"? This cannot be undone."
+msgstr ""
+
+msgctxt "#32033"
+msgid "Delete files"
+msgstr ""
+
+msgctxt "#32034"
+msgid "Remove"
+msgstr ""
+
+msgctxt "#32035"
+msgid "Transmission is not running"
+msgstr ""
+
+msgctxt "#32036"
+msgid "Start it"
+msgstr ""
+
+msgctxt "#32037"
+msgid "Transmission runs as the osmc user and saves into its own download folder. Starting takes about 15 seconds."
+msgstr ""
+
+msgctxt "#32038"
+msgid "Starting Transmission…"
+msgstr ""
+
+msgctxt "#32039"
+msgid "Transmission is starting…"
+msgstr ""
+
+msgctxt "#32040"
+msgid "Transmission asks for a password"
+msgstr ""
+
+msgctxt "#32041"
+msgid "Enter it…"
+msgstr ""
+
+msgctxt "#32042"
+msgid "Transmission's web interface (port 9091) is protected with a user name and password. Enter them once: they are kept on this device, for My OSMC only."
+msgstr ""
+
+msgctxt "#32043"
+msgid "User name"
+msgstr ""
+
+msgctxt "#32044"
+msgid "Password"
+msgstr ""
+
+msgctxt "#32045"
+msgid "Transmission refuses this device"
+msgstr ""
+
+msgctxt "#32046"
+msgid "State"
+msgstr ""
+
+msgctxt "#32047"
+msgid "Progress"
+msgstr ""
+
+msgctxt "#32048"
+msgid "%s of %s"
+msgstr ""
+
+msgctxt "#32049"
+msgid "Download speed"
+msgstr ""
+
+msgctxt "#32050"
+msgid "Upload speed"
+msgstr ""
+
+msgctxt "#32051"
+msgid "Time left"
+msgstr ""
+
+msgctxt "#32052"
+msgid "Ratio"
+msgstr ""
+
+msgctxt "#32053"
+msgid "Peers"
+msgstr ""
+
+msgctxt "#32054"
+msgid "%d connected, %d sending, %d receiving"
+msgstr ""
+
+msgctxt "#32055"
+msgid "Error"
+msgstr ""
+
+msgctxt "#32056"
+msgid "Downloading"
+msgstr ""
+
+msgctxt "#32057"
+msgid "Seeding"
+msgstr ""
+
+msgctxt "#32058"
+msgid "Paused"
+msgstr ""
+
+msgctxt "#32059"
+msgid "Finished"
+msgstr ""
+
+msgctxt "#32060"
+msgid "Queued"
+msgstr ""
+
+msgctxt "#32061"
+msgid "Verifying"
+msgstr ""
+
+msgctxt "#32062"
+msgid "Getting metadata"
+msgstr ""
+
+msgctxt "#32063"
+msgid "Unknown"
+msgstr ""
+
+msgctxt "#32064"
+msgid "That does not look like a magnet link or a web address (http:// or https://)."
+msgstr ""
+
+msgctxt "#32065"
+msgid "Turns Transmission's alternative (turtle) speed limits on or off. While on: ↓ %s  ↑ %s."
+msgstr ""
+
+msgctxt "#32066"
+msgid "Download folder problem"
+msgstr ""
+
+msgctxt "#32067"
+msgid "ETA %s"
+msgstr ""
+
+msgctxt "#32068"
+msgid "Ratio %s"
+msgstr ""
+
+msgctxt "#32069"
+msgid "Start or stop every torrent, or stop or restart Transmission itself."
+msgstr ""
+
+msgctxt "#32070"
+msgid "Uploaded"
+msgstr ""
+
+msgctxt "#32071"
+msgid "Stopping Transmission…"
+msgstr ""
+
+msgctxt "#32072"
+msgid "Restarting Transmission…"
+msgstr ""
+
+msgctxt "#32073"
+msgid "Transmission is not installed completely. Reinstall it from My OSMC > App Store."
+msgstr ""
+
+msgctxt "#32074"
+msgid "Transmission is still starting. The list fills in by itself."
+msgstr ""
+
+msgctxt "#32075"
+msgid "Started"
+msgstr ""
+
+msgctxt "#32076"
+msgid "unlimited"
+msgstr ""
+
+msgctxt "#32100"
+msgid "Speed limits"
+msgstr ""
+
+msgctxt "#32101"
+msgid "Normal speed"
+msgstr ""
+
+msgctxt "#32102"
+msgid "Limit the download speed"
+msgstr ""
+
+msgctxt "#32103"
+msgid "Download limit"
+msgstr ""
+
+msgctxt "#32104"
+msgid "Limit the upload speed"
+msgstr ""
+
+msgctxt "#32105"
+msgid "Upload limit"
+msgstr ""
+
+msgctxt "#32106"
+msgid "Alternative (turtle) speeds"
+msgstr ""
+
+msgctxt "#32107"
+msgid "Download limit while on"
+msgstr ""
+
+msgctxt "#32108"
+msgid "Upload limit while on"
+msgstr ""
+
+msgctxt "#32109"
+msgid "{0:d} kB/s"
+msgstr ""
+
+msgctxt "#32110"
+msgid "Used while Alternative speeds is on in My OSMC > Transmission."
+msgstr ""
+
+msgctxt "#32111"
+msgid "Changes are sent to Transmission when this dialog closes."
+msgstr ""

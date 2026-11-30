@@ -3,7 +3,8 @@
     Editor for one VPN namespace (Routing tab): name, VPN profile, routing mode, destinations or
     exceptions, kill switch and start at boot. Built from Kodi's own select and input dialogs.
 
-    The helper validates everything again; checks here only give quicker feedback.
+    The helper validates everything again; checks here only give quicker feedback. Saving goes
+    to the helper through osmc-actiond (group "vpn").
 
     SPDX-License-Identifier: GPL-2.0-or-later
 """
@@ -16,8 +17,9 @@ import socket
 import xbmc
 import xbmcgui
 
-from . import helper_client
-from .common import Busy, lang, show_result, yesno_default_no
+from osmccommon import osmc_actions
+
+from .common import GROUP, Busy, lang, show_result, yesno_default_no
 
 POLICIES = ('only_listed', 'all_except', 'all', 'off')
 POLICY_LABELS = {'off': 32115, 'only_listed': 32116, 'all_except': 32117, 'all': 32118}
@@ -284,8 +286,8 @@ class NamespaceEditor(object):
                                               'autostart', 'rules', 'exceptions'))
         try:
             with Busy():
-                reply = helper_client.call('routing_save', {'namespace': payload}, timeout=150)
-        except helper_client.HelperError as error:
+                reply = osmc_actions.call(GROUP, 'routing_save', {'namespace': payload}, timeout=150)
+        except osmc_actions.ActionError as error:
             self.dialog.ok(self.heading, str(error))
             return None
         show_result(lang(32110), reply.get('message'), reply.get('warnings'))

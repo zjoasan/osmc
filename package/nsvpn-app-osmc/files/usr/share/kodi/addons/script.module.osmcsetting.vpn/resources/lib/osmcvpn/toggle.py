@@ -5,17 +5,23 @@
     profile or namespace. With nothing used yet, or with "Ask which VPN to connect"
     on, it offers the profiles and namespaces to choose from.
 
+    It talks to the helper through osmc-actiond (group "vpn"); connecting and starting or
+    stopping a VPN namespace run as backend jobs behind a progress dialog, where Cancel
+    leaves them running in the background.
+
     SPDX-License-Identifier: GPL-2.0-or-later
 """
 
 import xbmc
 import xbmcgui
 
-from . import helper_client
-from .common import Busy, lang, media, show_result
+from osmccommon import osmc_actions
+
+from .common import GROUP, Busy, lang, media, show_result
 from .routing_editor import profile_label
 
 VPN_FOLDER = 'plugin://service.osmc.settings/?module=osmcvpn'
+EXPECTED_SECONDS = {'connect': 15, 'ns_start': 25, 'ns_stop': 10}
 
 
 def target_label(target):
@@ -33,10 +39,17 @@ class Toggle(object):
     def call(self, action, payload=None, timeout=120):
         try:
             with Busy():
-                return helper_client.call(action, payload or {}, timeout)
-        except helper_client.HelperError as error:
+                return osmc_actions.call(GROUP, action, payload or {}, timeout)
+        except osmc_actions.ActionError as error:
             self.dialog.ok(lang(32105), str(error))  # Toggling VPN failed
             return None
+
+    @staticmethod
+    def job(action, payload, message):
+        """A slow step as a backend job: its reply, or None (failed, said why; or left
+        running in the background, where the backend reports how it ended)."""
+        return osmc_actions.run_job(lang(32000), GROUP, action, payload, message=message,
+                                    expected=EXPECTED_SECONDS.get(action), show_success=False)
 
     def run(self):
         status = self.call('status')
@@ -56,7 +69,7 @@ class Toggle(object):
             messages.append(reply.get('message', ''))
             warnings += reply.get('warnings') or []
         for ns in status.get('namespaces') or []:
-            reply = self.call('ns_stop', {'slot': ns['slot']}, timeout=90)
+            reply = self.job('ns_stop', {'slot': ns['slot']}, lang(32165) % ns.get('label', ns['slot']))
             if reply is None:
                 return
             messages.append(reply.get('message', ''))
@@ -94,13 +107,14 @@ class Toggle(object):
         if not target:
             return
 
+        name = target.get('name', '')
         if target.get('kind') == 'namespace':
-            reply = self.call('ns_start', {'slot': target['slot']}, timeout=150)
+            reply = self.job('ns_start', {'slot': target['slot']}, lang(32164) % name)
         else:
-            reply = self.call('connect', {'kind': target['kind'], 'name': target['name']}, timeout=90)
+            reply = self.job('connect', {'kind': target['kind'], 'name': name}, lang(32163) % name)
         if reply is None:
             return
-        show_result(lang(32000), reply.get('message') or lang(32098) % target.get('name', ''),
+        show_result(lang(32000), reply.get('message') or lang(32098) % name,
                     reply.get('warnings'), media('vpn_on.png'))
 
 

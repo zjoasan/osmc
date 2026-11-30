@@ -1,6 +1,6 @@
 Origin: OSMC
 Package: mediacenter-addon-osmc
-Version: 3.0.807
+Version: 3.0.808
 Section: utils
 Essential: No
 Priority: optional
@@ -8,4 +8,4 @@ Architecture: all
 Depends: python3-apt, python3-pexpect, python3-requests, python3-dbus, python3-dbussy, python3-gi
 Maintainer: Sam G Nazarko <email@samnazarko.co.uk>
 Description: OSMC addon for mediacenter
-Installed-Size: 9591
+Installed-Size: 9627

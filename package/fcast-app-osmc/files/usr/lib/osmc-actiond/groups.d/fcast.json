@@ -1,0 +1,9 @@
+{
+    "name": "fcast",
+    "description": "FCast receiver (fcast-app-osmc)",
+    "module": "/usr/lib/fcast-app-osmc/actiond-fcast.py",
+    "notify": {
+        "heading": "FCast",
+        "icon": "/usr/share/kodi/addons/script.module.osmcsetting.fcast/resources/media/icon.png"
+    }
+}

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
-<addon id="script.osmc.vpntoggle" name="VPN on/off" version="1.2.0" provider-name="OSMC">
+<addon id="script.osmc.vpntoggle" name="VPN on/off" version="1.3.0" provider-name="OSMC">
     <requires>
         <import addon="xbmc.python" version="3.0.0"/>
-        <import addon="script.module.osmcsetting.vpn" version="1.2.0"/>
+        <import addon="script.module.osmccommon" version="0.1.0"/>
+        <import addon="script.module.osmcsetting.vpn" version="1.3.0"/>
     </requires>
     <!-- in Programs: one click turns the VPN on or off -->
     <extension point="xbmc.python.script" library="default.py">

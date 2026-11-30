@@ -16,6 +16,12 @@ for addon in service.osmc.settings script.osmc.setup script.module.osmccommon sc
 	fi
 done
 
+# the shared module kit in osmccommon (osmc_ui, osmc_actions, osmc_folder, osmc_watcher,
+# osmc_editor) is what the app modules build on: it is tested before it is packaged
+if command -v python3 >/dev/null; then
+	python3 -B tests/test_osmccommon_kit.py >/dev/null 2>&1 || { python3 -B tests/test_osmccommon_kit.py; exit 1; }
+fi
+
 make clean
 mkdir -p files/usr/share/kodi/addons
 cp -ar src/* files/usr/share/kodi/addons

@@ -1,11 +1,11 @@
 Origin: OSMC
 Package: nsvpn-app-osmc
-Version: 1.2.0
+Version: 1.3.0
 Section: net
 Essential: No
 Priority: optional
 Architecture: all
-Depends: mediacenter-addon-osmc (>= 3.0.805), openvpn, wireguard-tools, iproute2, iptables, python3 (>= 3.9), util-linux, procps, kmod, sudo
+Depends: mediacenter-addon-osmc (>= 3.0.808), osmc-actiond (>= 1.0.0), osmc-addon-ctl, openvpn, wireguard-tools, iproute2, iptables, python3 (>= 3.9), util-linux, procps, kmod, sudo
 Provides: nsvpn
 Conflicts: nsvpn
 Replaces: nsvpn-system-osmc
@@ -17,9 +17,10 @@ Description: VPN for OSMC: OpenVPN and WireGuard in My OSMC (Vero V, kernel 4.9)
  is blocked rather than leaked while the tunnel is down.
  .
  Installs the My OSMC module (script.module.osmcsetting.vpn), "VPN on/off"
- in Programs (script.osmc.vpntoggle), the root helper and namespace routing,
- and nsvpn-monitor, which reports in Kodi (osmc-notify) when a VPN connects,
- drops or loses contact with its server.
+ in Programs (script.osmc.vpntoggle), the root helper (run by osmc-actiond,
+ action group "vpn") and namespace routing, and nsvpn-monitor, which reports
+ in Kodi (osmc-notify) when a VPN connects, drops or loses contact with its
+ server.
  .
  WireGuard needs kernel support; it comes with the OSMC kernel, not with a
  Debian package (the wireguard metapackage would pull in DKMS).

@@ -594,3 +594,19 @@ msgstr ""
 msgctxt "#32162"
 msgid "Write the profile. Asks first if it has not passed a check."
 msgstr ""
+
+msgctxt "#32163"
+msgid "Connecting %s…"
+msgstr ""
+
+msgctxt "#32164"
+msgid "Starting %s…"
+msgstr ""
+
+msgctxt "#32165"
+msgid "Stopping %s…"
+msgstr ""
+
+msgctxt "#32166"
+msgid "Deleting %s…"
+msgstr ""

@@ -1,0 +1,19 @@
+[Unit]
+Description=OSMC action backend (osmc-actiond)
+Documentation=file:///usr/share/doc/osmc-actiond/README.md
+Requires=osmc-actiond.socket
+After=osmc-actiond.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/osmc-actiond/osmc-actiond
+# started on demand by osmc-actiond.socket; exits by itself after 5 idle minutes
+RuntimeDirectory=osmc-actiond
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+StateDirectory=osmc-actiond
+StateDirectoryMode=0700
+# a job's processes run in their own session: stop them together with the daemon
+KillMode=control-group
+TimeoutStopSec=20
+Nice=5

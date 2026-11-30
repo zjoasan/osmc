@@ -1,0 +1,26 @@
+{
+    "name": "vpn",
+    "description": "VPN (nsvpn-app-osmc)",
+    "exec": "/usr/lib/nsvpn/osmcvpn-helper",
+    "timeout": 120,
+    "notify": {
+        "heading": "VPN",
+        "icon": "/usr/share/kodi/addons/script.module.osmcsetting.vpn/resources/media/icon.png"
+    },
+    "actions": {
+        "version": {"timeout": 10},
+        "list": {"timeout": 60},
+        "status": {"timeout": 60},
+        "routing_list": {"timeout": 60},
+        "genkey": {"timeout": 30},
+        "check": {"timeout": 120, "title": "Check"},
+        "store": {"timeout": 150, "lock": true, "title": "Store profile"},
+        "delete": {"timeout": 120, "lock": true, "title": "Delete profile"},
+        "connect": {"timeout": 150, "async": true, "lock": true, "title": "Connect"},
+        "disconnect": {"timeout": 120, "lock": true, "title": "Disconnect"},
+        "routing_save": {"timeout": 210, "lock": true, "title": "Save VPN namespace"},
+        "routing_delete": {"timeout": 150, "async": true, "lock": true, "title": "Delete VPN namespace"},
+        "ns_start": {"timeout": 210, "async": true, "lock": true, "title": "Start VPN namespace"},
+        "ns_stop": {"timeout": 150, "async": true, "lock": true, "title": "Stop VPN namespace"}
+    }
+}
